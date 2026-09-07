@@ -13,6 +13,8 @@ export const routes: Routes = [
       { path: 'formulario', loadChildren: () => import('./submodules/forms/form.routes').then(m => m.routes) },
       // capacitaciones (learning-ms)
       { path: 'capacitaciones', loadChildren: () => import('./submodules/training/training.routes').then(m => m.routes) },
+      // WhatsApp a trabajadores en contratación (ms-whatsapp + granja de bots)
+      { path: 'whatsapp', loadChildren: () => import('./submodules/whatsapp/whatsapp.routes').then(m => m.routes) },
     ]
   },
   // Ruta de fallback

@@ -1,0 +1,78 @@
+<section class="pantalla">
+  <header class="cabecera">
+    <div>
+      <a routerLink="/dashboard/whatsapp" class="volver"><mat-icon>arrow_back</mat-icon> Campañas</a>
+      <h1>Histórico por persona</h1>
+    </div>
+  </header>
+  <p class="subtitulo">Todo lo que se le ha escrito a alguien. Busca por cédula o por teléfono.</p>
+
+  <div class="panel">
+    <div class="buscador">
+      <input name="termino" [(ngModel)]="termino" placeholder="Cédula o teléfono"
+             (keyup.enter)="buscar()">
+      <button type="button" class="boton-principal" (click)="buscar()" [disabled]="buscando()">
+        <mat-icon>search</mat-icon> {{ buscando() ? 'Buscando…' : 'Buscar' }}
+      </button>
+    </div>
+  </div>
+
+  @if (error(); as e) {
+    <p class="aviso aviso-error"><mat-icon>error_outline</mat-icon><span>{{ e }}</span></p>
+  }
+
+  @if (resultado(); as r) {
+    @if (r.dado_de_baja) {
+      <p class="aviso aviso-alerta">
+        <mat-icon>person_off</mat-icon>
+        <span><strong>Esta persona pidió la baja.</strong> No va a recibir ninguna campaña
+          nueva, aunque esté dentro de un grupo.</span>
+      </p>
+    }
+
+    @if (r.envios.length === 0) {
+      <div class="vacio">
+        <mat-icon>forum</mat-icon>
+        <p>No se le ha escrito nunca por WhatsApp.</p>
+      </div>
+    } @else {
+      <div class="panel tabla-envoltorio">
+        <table class="tabla">
+          <thead>
+            <tr><th>Campaña</th><th>Estado</th><th>Detalle</th><th>Enviado</th><th>Respuesta</th></tr>
+          </thead>
+          <tbody>
+            @for (e of r.envios; track e.envio_id) {
+              <tr>
+                <td>
+                  <a [routerLink]="['/dashboard/whatsapp/campanas', e.campana_id]">
+                    {{ e.campana || 'campaña' }}
+                  </a>
+                  <div class="tenue" style="font-size:.8rem">{{ e.created_at | date:'dd/MM/yy' }}</div>
+                </td>
+                <td><span class="estado" [class]="claseEnvio(e.estado)">{{ etiquetaEnvio(e.estado) }}</span></td>
+                <td class="tenue">{{ etiquetaMotivo(e.motivo) || '—' }}</td>
+                <td class="tenue">{{ e.enviado_en ? (e.enviado_en | date:'dd/MM HH:mm') : '—' }}</td>
+                <td>
+                  @if (e.respuestas.length) {
+                    @for (resp of e.respuestas; track resp.recibido_en) {
+                      <div>
+                        @if (resp.requiere_revision) {
+                          <span class="estado e-alerta">archivo — revisar en el teléfono</span>
+                        } @else {
+                          «{{ resp.texto }}»@if (resp.truncado) { <span class="tenue">(recortado)</span> }
+                        }
+                      </div>
+                    }
+                  } @else { <span class="tenue">—</span> }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    }
+  } @else if (buscado() && !buscando()) {
+    <div class="vacio"><mat-icon>search_off</mat-icon><p>Sin resultados.</p></div>
+  }
+</section>

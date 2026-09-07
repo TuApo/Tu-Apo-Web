@@ -1,0 +1,179 @@
+<section class="pantalla">
+  <header class="cabecera">
+    <div>
+      <a routerLink="/dashboard/whatsapp" class="volver"><mat-icon>arrow_back</mat-icon> Campañas</a>
+      <h1>Estado de la granja</h1>
+    </div>
+    <button type="button" class="boton-secundario" (click)="cargar()">
+      <mat-icon>refresh</mat-icon> Actualizar
+    </button>
+  </header>
+
+  @if (error(); as e) {
+    <p class="aviso aviso-error"><mat-icon>error_outline</mat-icon><span>{{ e }}</span></p>
+  }
+
+  @if (cargando()) {
+    <p class="cargando">Consultando…</p>
+  } @else {
+
+    <!-- ── Lo que frena la cola entera ──────────────────────────────── -->
+    @if (cola(); as c) {
+      @if (!c.entrega_habilitada) {
+        <p class="aviso aviso-alerta">
+          <mat-icon>power_settings_new</mat-icon>
+          <span><strong>La entrega está apagada.</strong> Se pueden crear y planificar
+            campañas, pero no sale ningún mensaje real. Se enciende en el servidor con
+            <code class="mono">WHATSAPP_ENTREGA_HABILITADA=true</code>.</span>
+        </p>
+      }
+      @if (!c.en_ventana_horaria) {
+        <p class="aviso aviso-info">
+          <mat-icon>schedule</mat-icon>
+          <span>Fuera de la ventana de envío (07:00–20:00). Lo planificado espera; no se pierde.</span>
+        </p>
+      }
+
+      <div class="cifras">
+        <div class="cifra">
+          <div class="valor">{{ c.disponibles }}</div>
+          <div class="etiqueta">listos para salir</div>
+        </div>
+        <div class="cifra">
+          <div class="valor">{{ c.reclamados_con_lease_vivo }}</div>
+          <div class="etiqueta">en manos de la granja</div>
+        </div>
+        <div class="cifra" [class.atencion]="(flota()?.aptas ?? 0) === 0">
+          <div class="valor">{{ flota()?.aptas }}<span class="tenue">/{{ flota()?.total }}</span></div>
+          <div class="etiqueta">líneas disponibles</div>
+        </div>
+        <div class="cifra" [class.atencion]="(flota()?.con_paquete_no_oficial ?? 0) > 0">
+          <div class="valor">{{ flota()?.con_paquete_no_oficial }}</div>
+          <div class="etiqueta">con WhatsApp modificado</div>
+        </div>
+      </div>
+    }
+
+    @if ((flota()?.con_paquete_no_oficial ?? 0) > 0) {
+      <p class="aviso aviso-alerta">
+        <mat-icon>gpp_maybe</mat-icon>
+        <span>
+          Hay {{ flota()?.con_paquete_no_oficial }} teléfonos con una versión modificada de
+          WhatsApp. <strong>No reciben trabajo</strong>: WhatsApp banea la cuenta por usar un
+          cliente modificado, y mandar comunicaciones de la empresa por ahí no es defendible.
+          Se habilitan solos en cuanto se les instale la app oficial.
+        </span>
+      </p>
+    }
+
+    <!-- ── Líneas ───────────────────────────────────────────────────── -->
+    <div class="panel">
+      <h2>Líneas</h2>
+      @if (!flota()?.lineas?.length) {
+        <p class="vacio tenue">
+          La granja todavía no ha reportado ninguna línea. Si acaba de arrancar, espera un
+          minuto; si no, revisa que esté enviando el latido.
+        </p>
+      } @else {
+        <div class="tabla-envoltorio">
+          <table class="tabla">
+            <thead>
+              <tr>
+                <th>Teléfono</th><th>Número</th><th>Estado</th>
+                <th>App</th><th>Última hora</th><th>Visto</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (l of flota()!.lineas; track l.linea_id) {
+                <tr>
+                  <td class="mono">{{ l.linea_id }}</td>
+                  <td class="mono">{{ l.numero || '—' }}</td>
+                  <td>
+                    @if (l.apta) {
+                      <span class="estado e-ok">disponible</span>
+                    } @else {
+                      <span class="estado e-malo">no disponible</span>
+                      <div class="tenue" style="font-size:.78rem">{{ motivoNoApta(l.no_apta_motivo) }}</div>
+                    }
+                  </td>
+                  <td class="tenue">
+                    {{ l.paquete || '—' }}
+                    @if (l.version_app) { <div style="font-size:.78rem">{{ l.version_app }}</div> }
+                  </td>
+                  <td>{{ l.enviados_ultima_hora }}</td>
+                  <td class="tenue">{{ l.visto_en | date:'dd/MM HH:mm' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </div>
+
+    <!-- ── Pendientes de revisión ───────────────────────────────────── -->
+    @if (revision().length) {
+      <div class="panel">
+        <h2>Archivos que hay que mirar en el teléfono</h2>
+        <p class="ayuda tenue">
+          Estas personas mandaron una foto o un documento por WhatsApp. La granja
+          <strong>no descarga archivos del teléfono</strong>, así que ese archivo no está en
+          ningún sistema: hay que abrirlo en el equipo. Por eso las plantillas nunca piden
+          documentos por WhatsApp, sino que enlazan al formulario.
+        </p>
+        <ul class="lista-revision">
+          @for (r of revision(); track r.recibido_en) {
+            <li>
+              <span class="estado e-alerta">{{ r.tipo }}</span>
+              <span class="tenue">{{ r.recibido_en | date:'dd/MM/yy HH:mm' }}</span>
+            </li>
+          }
+        </ul>
+      </div>
+    }
+
+    <!-- ── Bajas ────────────────────────────────────────────────────── -->
+    <div class="panel">
+      <h2>Bajas ({{ bajas().length }})</h2>
+      <p class="ayuda tenue">
+        Quien responde «BAJA» entra aquí solo y deja de recibir todo, para siempre. Se
+        registra a mano cuando alguien lo pide por otro canal — una llamada, la oficina.
+      </p>
+
+      <div class="rejilla-campos">
+        <div class="campo">
+          <label for="tel">Teléfono</label>
+          <input id="tel" name="tel" [(ngModel)]="telefonoBaja" placeholder="300 123 4567">
+        </div>
+        <div class="campo">
+          <label for="mot">Motivo</label>
+          <input id="mot" name="mot" [(ngModel)]="motivoBaja" placeholder="Lo pidió en la oficina">
+        </div>
+      </div>
+      <div class="acciones">
+        <button type="button" class="boton-secundario" (click)="registrarBaja()"
+                [disabled]="guardandoBaja()">
+          <mat-icon>person_off</mat-icon>
+          {{ guardandoBaja() ? 'Registrando…' : 'Registrar baja' }}
+        </button>
+      </div>
+
+      @if (bajas().length) {
+        <div class="tabla-envoltorio" style="margin-top:14px">
+          <table class="tabla">
+            <thead><tr><th>Teléfono</th><th>Motivo</th><th>Origen</th><th>Fecha</th></tr></thead>
+            <tbody>
+              @for (b of bajas(); track b.destino) {
+                <tr>
+                  <td class="mono">{{ b.destino }}</td>
+                  <td>{{ b.motivo || '—' }}</td>
+                  <td class="tenue">{{ b.origen }}</td>
+                  <td class="tenue">{{ b.created_at | date:'dd/MM/yy' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </div>
+  }
+</section>

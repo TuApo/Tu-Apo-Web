@@ -1,0 +1,225 @@
+<section class="pantalla">
+  <header class="cabecera">
+    <div>
+      <a routerLink="/dashboard/whatsapp" class="volver"><mat-icon>arrow_back</mat-icon> Campañas</a>
+      <h1>Grupos de destinatarios</h1>
+    </div>
+    @if (!construyendo()) {
+      <button type="button" class="boton-principal" (click)="construyendo.set(true)">
+        <mat-icon>add</mat-icon> Nuevo grupo
+      </button>
+    }
+  </header>
+  <p class="subtitulo">
+    Un grupo guarda el <strong>criterio</strong> (finca, empresa usuaria, oficina…), no la
+    lista de personas. Cada vez que se usa se vuelve a resolver contra contratación, así que
+    siempre le escribe a quien esté hoy y no a quien estaba cuando lo creaste.
+  </p>
+
+  @if (error(); as e) {
+    <p class="aviso aviso-error"><mat-icon>error_outline</mat-icon><span>{{ e }}</span></p>
+  }
+
+  <!-- ── Constructor ──────────────────────────────────────────────────── -->
+  @if (construyendo()) {
+    <div class="panel">
+      <h2>Armar el grupo</h2>
+
+      <div class="campo">
+        <label>
+          <input type="checkbox" [(ngModel)]="soloActivos" name="activos" (change)="elegirDimension()">
+          Solo contratos activos
+        </label>
+        <span class="ayuda">Desmarcado incluye a gente retirada. Normalmente no es lo que quieres.</span>
+      </div>
+
+      <div class="dos-columnas">
+        <div>
+          <div class="campo">
+            <label for="dim">Agrupar por</label>
+            <select id="dim" name="dim" [(ngModel)]="dimensionActiva" (change)="elegirDimension()">
+              <option value="">— elige una dimensión —</option>
+              @for (d of dimensiones(); track d.clave) {
+                <option [value]="d.clave">{{ d.etiqueta }}</option>
+              }
+            </select>
+          </div>
+
+          @if (cargandoValores()) {
+            <p class="cargando">Cargando valores…</p>
+          } @else if (valores().length) {
+            <ul class="lista-valores">
+              @for (v of valores(); track v.valor) {
+                <li>
+                  <label>
+                    <input type="checkbox" [checked]="estaElegido(v.valor)" (change)="alternar(v.valor)">
+                    <span class="valor-nombre">{{ v.valor }}</span>
+                    <span class="valor-conteo">
+                      {{ v.con_telefono }} con teléfono
+                      @if (v.personas !== v.con_telefono) {
+                        <span class="tenue">de {{ v.personas }}</span>
+                      }
+                    </span>
+                  </label>
+                </li>
+              }
+            </ul>
+          } @else if (dimensionActiva) {
+            <p class="vacio tenue">No hay valores para esa dimensión con el filtro actual.</p>
+          }
+        </div>
+
+        <div>
+          <h3 class="titulo-menor">Criterio</h3>
+          @if (!hayFiltro()) {
+            <p class="tenue">Todavía no has elegido nada. Un grupo sin criterio sería
+              «todo el mundo», y eso no se acepta.</p>
+          } @else {
+            @for (s of resumenSeleccion(); track s.clave) {
+              <div class="criterio">
+                <div class="criterio-cabecera">
+                  <strong>{{ s.etiqueta }}</strong>
+                  <button type="button" class="quitar" (click)="quitarDimension(s.clave)"
+                          title="Quitar esta condición">
+                    <mat-icon>close</mat-icon>
+                  </button>
+                </div>
+                <div class="fichas">
+                  @for (v of s.valores; track v) { <span class="ficha">{{ v }}</span> }
+                </div>
+              </div>
+            }
+
+            <button type="button" class="boton-secundario" (click)="previsualizar()"
+                    [disabled]="calculando()">
+              <mat-icon>visibility</mat-icon>
+              {{ calculando() ? 'Contando…' : 'Ver a cuántos les llegaría' }}
+            </button>
+          }
+
+          @if (previa(); as p) {
+            <div class="cifras cifras-previa">
+              <div class="cifra">
+                <div class="valor">{{ p.total }}</div>
+                <div class="etiqueta">personas en el criterio</div>
+              </div>
+              <div class="cifra" [class.atencion]="p.sin_telefono > 0">
+                <div class="valor">{{ p.sin_telefono }}</div>
+                <div class="etiqueta">sin teléfono registrado</div>
+              </div>
+              <div class="cifra" [class.atencion]="p.ya_dados_de_baja > 0">
+                <div class="valor">{{ p.ya_dados_de_baja }}</div>
+                <div class="etiqueta">pidieron la baja</div>
+              </div>
+              <div class="cifra">
+                <div class="valor">{{ p.destinatarios_efectivos }}</div>
+                <div class="etiqueta">recibirían el mensaje</div>
+              </div>
+            </div>
+
+            @if (p.sin_telefono > 0) {
+              <p class="aviso aviso-alerta">
+                <mat-icon>phone_disabled</mat-icon>
+                <span>{{ p.sin_telefono }} personas del criterio no tienen teléfono en
+                  contratación: no van a recibir nada. Si son muchas, conviene revisar la
+                  base antes de mandar.</span>
+              </p>
+            }
+
+            @if (p.muestra.length) {
+              <h3 class="titulo-menor">Muestra</h3>
+              <div class="tabla-envoltorio">
+                <table class="tabla">
+                  <thead><tr><th>Documento</th><th>Nombre</th><th>Finca</th><th>Cargo</th></tr></thead>
+                  <tbody>
+                    @for (m of p.muestra; track m.documento) {
+                      <tr>
+                        <td class="mono">{{ m.documento }}</td>
+                        <td>{{ m.nombre_completo }}</td>
+                        <td class="tenue">{{ m.finca || '—' }}</td>
+                        <td class="tenue">{{ m.cargo || '—' }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+
+            <div class="rejilla-campos" style="margin-top:16px">
+              <div class="campo">
+                <label for="ng">Nombre del grupo</label>
+                <input id="ng" name="ng" [(ngModel)]="nombreGrupo" placeholder="Finca Santa María — activos">
+              </div>
+              <div class="campo">
+                <label for="dg">Descripción (opcional)</label>
+                <input id="dg" name="dg" [(ngModel)]="descripcionGrupo">
+              </div>
+            </div>
+
+            <div class="acciones">
+              <button type="button" class="boton-principal" (click)="guardar()" [disabled]="guardando()">
+                {{ guardando() ? 'Guardando…' : 'Guardar grupo' }}
+              </button>
+              <button type="button" class="boton-secundario" (click)="reiniciar()">Cancelar</button>
+            </div>
+          }
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- ── Grupos guardados ─────────────────────────────────────────────── -->
+  @if (cargando()) {
+    <p class="cargando">Cargando grupos…</p>
+  } @else if (grupos().length === 0) {
+    <div class="vacio">
+      <mat-icon>groups</mat-icon>
+      <p>Todavía no hay grupos guardados.</p>
+    </div>
+  } @else {
+    <div class="panel tabla-envoltorio">
+      <table class="tabla">
+        <thead>
+          <tr><th>Grupo</th><th>Criterio</th><th>Última cuenta</th><th></th></tr>
+        </thead>
+        <tbody>
+          @for (g of grupos(); track g.id) {
+            <tr>
+              <td>
+                <strong>{{ g.nombre }}</strong>
+                @if (g.descripcion) { <div class="tenue">{{ g.descripcion }}</div> }
+              </td>
+              <td>
+                @for (par of (g.filtro.dimensiones || {}) | keyvalue; track par.key) {
+                  <div class="criterio-linea">
+                    <span class="tenue">{{ etiquetaDimension(par.key) }}:</span>
+                    {{ par.value.join(', ') }}
+                  </div>
+                }
+              </td>
+              <td>
+                @if (g.ultimo_con_telefono !== null) {
+                  <strong>{{ g.ultimo_con_telefono }}</strong> con teléfono
+                  <div class="tenue" style="font-size:.8rem">
+                    de {{ g.ultimo_total }} · {{ g.ultima_resolucion_en | date:'dd/MM HH:mm' }}
+                  </div>
+                } @else { <span class="tenue">—</span> }
+              </td>
+              <td>
+                <div class="acciones">
+                  <button type="button" class="boton-secundario" (click)="recontar(g)"
+                          [disabled]="calculando()" title="Vuelve a contar contra contratación">
+                    <mat-icon>refresh</mat-icon>
+                  </button>
+                  <button type="button" class="boton-peligro" (click)="borrar(g)">
+                    <mat-icon>delete</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+</section>

@@ -1,0 +1,205 @@
+<section class="pantalla">
+  @if (cargando() && !campana()) {
+    <p class="cargando">Cargando…</p>
+  } @else if (campana(); as c) {
+
+    <header class="cabecera">
+      <div>
+        <a routerLink="/dashboard/whatsapp" class="volver">
+          <mat-icon>arrow_back</mat-icon> Campañas
+        </a>
+        <h1>{{ c.nombre }}</h1>
+      </div>
+      <span class="estado" [class]="claseCampana(c.estado)">{{ c.estado }}</span>
+    </header>
+
+    @if (error(); as e) {
+      <p class="aviso aviso-error"><mat-icon>error_outline</mat-icon><span>{{ e }}</span></p>
+    }
+
+    <!-- ── Mensaje ─────────────────────────────────────────────────────── -->
+    <div class="panel">
+      <h2>Mensaje</h2>
+      <pre class="vista-mensaje">{{ c.cuerpo }}
+
+— {{ c.empresa }}
+{{ c.texto_baja }}</pre>
+      <p class="ayuda tenue">
+        Las variables se resuelven por persona al elegir los destinatarios.
+      </p>
+    </div>
+
+    <!-- ── Destinatarios ───────────────────────────────────────────────── -->
+    @if (puedePlanificar()) {
+      <div class="panel">
+        <h2>¿A quién se le manda?</h2>
+
+        @if (sinDestinatarios()) {
+          <p class="aviso aviso-info">
+            <mat-icon>info</mat-icon>
+            <span>Esta campaña todavía no tiene destinatarios. Elige un grupo para resolverlo
+              contra contratación.</span>
+          </p>
+        }
+
+        <div class="campo">
+          <label for="grupo">Grupo</label>
+          <select id="grupo" name="grupo" [(ngModel)]="grupoElegido">
+            <option value="">— elige un grupo —</option>
+            @for (g of grupos(); track g.id) {
+              <option [value]="g.id">
+                {{ g.nombre }}@if (g.ultimo_con_telefono !== null) { ({{ g.ultimo_con_telefono }} con teléfono) }
+              </option>
+            }
+          </select>
+          <span class="ayuda">
+            El grupo se vuelve a resolver ahora mismo: se le manda a quien esté hoy, no a
+            quien estaba cuando se creó el grupo.
+          </span>
+        </div>
+
+        <div class="acciones">
+          <button type="button" class="boton-principal" (click)="planificar()"
+                  [disabled]="trabajando() || !grupoElegido">
+            <mat-icon>groups</mat-icon>
+            {{ trabajando() ? 'Resolviendo…' : 'Elegir destinatarios del grupo' }}
+          </button>
+
+          @if (c.duplicada_de) {
+            <button type="button" class="boton-secundario" (click)="planificarMismaGente()"
+                    [disabled]="trabajando()"
+                    title="Repite a las mismas personas de la campaña original">
+              <mat-icon>replay</mat-icon> A la misma gente de la original
+            </button>
+          }
+          <a class="boton-secundario" routerLink="/dashboard/whatsapp/grupos">
+            <mat-icon>add</mat-icon> Crear un grupo
+          </a>
+        </div>
+
+        @if (ultimoPlanificado(); as p) {
+          <div class="aviso" [class.aviso-ok]="p.planificados > 0" [class.aviso-alerta]="p.planificados === 0">
+            <mat-icon>{{ p.planificados > 0 ? 'check_circle' : 'warning' }}</mat-icon>
+            <span>
+              <strong>{{ p.planificados }}</strong> destinatarios listos.
+              @if (p.avisos.length) {
+                <ul class="lista-avisos">
+                  @for (a of p.avisos; track a) { <li>{{ a }}</li> }
+                </ul>
+              }
+            </span>
+          </div>
+        }
+      </div>
+    }
+
+    <!-- ── Seguimiento ─────────────────────────────────────────────────── -->
+    @if (!sinDestinatarios()) {
+      <div class="cifras">
+        <div class="cifra">
+          <div class="valor">{{ resumen()?.total }}</div>
+          <div class="etiqueta">destinatarios</div>
+        </div>
+        @for (d of desglose(); track d.estado) {
+          <div class="cifra" [class.atencion]="d.estado === 'FALLIDO' || d.estado === 'VENCIDO'">
+            <div class="valor">{{ d.n }}</div>
+            <div class="etiqueta">{{ d.etiqueta.toLowerCase() }}</div>
+          </div>
+        }
+      </div>
+    }
+
+    <div class="acciones acciones-campana">
+      @if (puedeArrancar()) {
+        <button type="button" class="boton-principal" (click)="arrancar()" [disabled]="trabajando()">
+          <mat-icon>send</mat-icon> Arrancar envío
+        </button>
+      }
+      @if (puedePausar()) {
+        <button type="button" class="boton-secundario" (click)="pausar()" [disabled]="trabajando()">
+          <mat-icon>pause</mat-icon> Pausar
+        </button>
+      }
+      <button type="button" class="boton-secundario" (click)="replicar()">
+        <mat-icon>content_copy</mat-icon> Replicar como borrador
+      </button>
+      @if (puedeCancelar()) {
+        <button type="button" class="boton-peligro" (click)="cancelar()" [disabled]="trabajando()">
+          <mat-icon>block</mat-icon> Cancelar
+        </button>
+      }
+    </div>
+
+    <!-- ── Envíos ──────────────────────────────────────────────────────── -->
+    @if (!sinDestinatarios()) {
+      <div class="panel">
+        <div class="cabecera">
+          <h2>Envíos</h2>
+          <div class="campo campo-en-linea">
+            <select name="filtro" [(ngModel)]="filtroEstado" (change)="filtrar()">
+              <option value="">Todos los estados</option>
+              @for (e of estadosFiltrables; track e) {
+                <option [value]="e">{{ etiquetaEnvio(e) }}</option>
+              }
+            </select>
+          </div>
+        </div>
+
+        @if (envios().length === 0) {
+          <p class="vacio tenue">No hay envíos con ese filtro.</p>
+        } @else {
+          <div class="tabla-envoltorio">
+            <table class="tabla">
+              <thead>
+                <tr>
+                  <th>Documento</th><th>Teléfono</th><th>Estado</th>
+                  <th>Detalle</th><th>Enviado</th><th>Respuesta</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (e of envios(); track e.envio_id) {
+                  <tr>
+                    <td class="mono">{{ e.documento || '—' }}</td>
+                    <td class="mono">{{ e.destino }}</td>
+                    <td>
+                      <span class="estado" [class]="claseEnvio(e.estado)">
+                        {{ etiquetaEnvio(e.estado) }}
+                      </span>
+                      @if (e.intento > 1) {
+                        <div class="tenue" style="font-size:.78rem">intento {{ e.intento }}</div>
+                      }
+                    </td>
+                    <td class="tenue">
+                      {{ etiquetaMotivo(e.motivo) || '—' }}
+                    </td>
+                    <td class="tenue">{{ e.enviado_en ? (e.enviado_en | date:'dd/MM HH:mm') : '—' }}</td>
+                    <td>
+                      @if (e.respuestas.length) {
+                        @for (r of e.respuestas; track r.recibido_en) {
+                          <div class="respuesta">
+                            @if (r.requiere_revision) {
+                              <span class="estado e-alerta">archivo — revisar en el teléfono</span>
+                            } @else {
+                              «{{ r.texto }}»@if (r.truncado) { <span class="tenue">(recortado)</span> }
+                            }
+                          </div>
+                        }
+                      } @else { <span class="tenue">—</span> }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <p class="ayuda tenue">
+            No existe acuse de entrega ni de lectura: la granja son teléfonos con la app
+            oficial y esa información no sale de WhatsApp. «Enviado» significa que el mensaje
+            se envió desde el teléfono; que la persona conteste es la única confirmación real.
+          </p>
+        }
+      </div>
+    }
+  } @else {
+    <p class="aviso aviso-error"><mat-icon>error_outline</mat-icon><span>No se encontró la campaña.</span></p>
+  }
+</section>
