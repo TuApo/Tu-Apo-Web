@@ -29,11 +29,6 @@ export class CandidateS {
     );
   }
 
-  buscarCandidatoPorCedula(cedula: string): Observable<any> {
-    const url = `${this.apiUrl}/contratacion/buscarCandidato/${cedula}`;
-    return this.http.get(url);
-  }
-
   /**
    * Precarga (Modelo A) del candidato para el formulario público. Requiere el
    * segundo factor `fechaExpedicion` (YYYY-MM-DD) como prueba de titularidad.
@@ -119,10 +114,28 @@ export class CandidateS {
     return value;
   }
 
-  // Crear o actualizar candidato
+  /**
+   * Crear o actualizar candidato desde el pre-registro público.
+   *
+   * Apunta a `by-document-upsert`, NO al viejo `POST /gestion_contratacion/candidatos`.
+   * Ese era un CRUD crudo (`candidatos.save(@RequestBody Candidato)`) y por eso no está
+   * —ni puede estar— en la lista anónima del gateway: recibe la entidad entera, así que
+   * cualquiera podría mandar un `id` y sobrescribir la ficha de otra persona, o escribir
+   * `origen_dato` y los campos de migración. Además Jackson solo deserializaba lo que
+   * calza en la entidad `Candidato`, de modo que el barrio, el celular, los hijos, la
+   * experiencia y la oficina que el candidato tecleaba se descartaban en silencio.
+   *
+   * `by-document-upsert` es el endpoint hecho para esto: público, transaccional,
+   * idempotente por documento y con todas las secciones del formulario. Espera el payload
+   * ANIDADO (contacto / residencia / info_cc / vivienda / formaciones / entrevistas /
+   * experiencia_resumen), que arma `aPayloadUpsert` en el pre-registro.
+   */
   crearActualizarCandidato(data: any): Observable<any> {
     const payload = this.toUpperDeep(data);
-    return this.http.post<any>(`${this.apiUrl}/gestion_contratacion/candidatos/`, payload);
+    return this.http.post<any>(
+      `${this.apiUrl}/gestion_contratacion/candidatos/by-document-upsert/`,
+      payload
+    );
   }
 
   subirFirmaBase64(pk: number | string, firmaBase64: string): Observable<UploadFotoResponse> {

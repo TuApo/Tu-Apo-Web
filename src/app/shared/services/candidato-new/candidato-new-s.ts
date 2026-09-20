@@ -89,7 +89,7 @@ export class CandidatoNewS {
 
     // POST /biometria/upload/{tipo}
     return this.http
-      .post<DocumentInfo>(this.url(`gestion_contratacion/biometria/upload/${tipo}/`), fd)
+      .post<DocumentInfo>(this.url(`biometria/upload/${tipo}/`), fd)
       .pipe(this.handle$());
   }
 
@@ -109,7 +109,7 @@ export class CandidatoNewS {
       fd.append('consentimiento_user_agent', consentimiento.userAgent);
     }
     return this.http
-      .post<DocumentInfo>(this.url('gestion_contratacion/biometria/upload/firma/'), fd)
+      .post<DocumentInfo>(this.url('biometria/upload/firma/'), fd)
       .pipe(this.handle$());
   }
   uploadHuella(numero_documento: string | number, file: File) {
@@ -124,7 +124,7 @@ export class CandidatoNewS {
     const safe = encodeURIComponent(String(numero_documento));
     // GET /biometria/<cedula>/
     return this.http
-      .get<BiometriaResponse>(this.url(`gestion_contratacion/biometria/${safe}/`))
+      .get<BiometriaResponse>(this.url(`biometria/${safe}/`))
       .pipe(this.handle$());
   }
 
@@ -139,7 +139,7 @@ export class CandidatoNewS {
     // Dependiendo de tu API, puede devolver array o paginado {results, count,...}
     return this.http
       .get<DocumentInfo[] | { results: DocumentInfo[]; count: number }>(
-        this.url('gestion_contratacion/biometria'),
+        this.url('biometria'),
         { params }
       )
       .pipe(this.handle$());
@@ -149,16 +149,80 @@ export class CandidatoNewS {
   // CANDIDATO
   // =========================================================
   /**
-   * Versión PATH:
-   * GET /candidatos/by-document/<numero_documento>?full=1
+   * GET /candidatos/prefill-by-document — la vía ANÓNIMA para los formularios públicos.
+   *
+   * Exige documento + fecha de expedición: la fecha es el segundo factor de titularidad,
+   * y sin ella el backend responde 404 sin distinguir "no existe" de "no coincide" (no
+   * deja enumerar cédulas registradas).
+   *
+   * `incluirBiometria` trae firma/foto/huella como data: URI dentro de la misma respuesta.
+   * Pedirla solo cuando se vaya a pintar la imagen — una huella ronda los 300 KB.
    */
-  getCandidatoPorDocumento(numeroDocumento: string, full = false) {
-    const safe = encodeURIComponent((numeroDocumento ?? '').trim());
-    let params = new HttpParams();
-    if (full) params = params.set('full', '1');
+  getPrefillPorDocumento(
+    tipoDoc: string,
+    numeroDocumento: string,
+    fechaExpedicion: string,
+    incluirBiometria = false
+  ) {
+    let params = new HttpParams()
+      .set('tipo_doc', (tipoDoc ?? '').trim())
+      .set('numero_documento', (numeroDocumento ?? '').trim())
+      .set('fecha_expedicion', (fechaExpedicion ?? '').trim());
+    if (incluirBiometria) params = params.set('incluir_biometria', '1');
 
     return this.http
-      .get<any>(this.url(`gestion_contratacion/candidatos/by-document/${safe}`), { params })
+      .get<any>(this.url('candidatos/prefill-by-document/'), { params })
+      .pipe(this.handle$());
+  }
+
+  // =========================================================
+  // ACCESO POR CÓDIGO AL CORREO
+  // =========================================================
+  /**
+   * Pide un código de acceso al correo registrado del candidato.
+   *
+   * `registrado` dice si el par (documento, correo) corresponde a alguien ya registrado, y es
+   * lo que permite resolver el paso con un solo botón. `enviado` es distinto: se puede estar
+   * registrado sin que salga código nuevo (ya se mandaron tres, o falló el envío); en ese caso
+   * el anterior sigue sirviendo.
+   */
+  solicitarCodigoAcceso(numeroDocumento: string, correo: string) {
+    return this.http.post<{
+      enviado: boolean; registrado: boolean; mensaje: string;
+      /** Solo si `registrado`: buzón (enmascarado) al que salió el código. */
+      correo?: string;
+      /**
+       * Por qué no salió código: 'no_existe' | 'ambiguo' | 'sin_correo' | 'limite' | 'envio'.
+       * Se ramifica sobre ESTO y no sobre `mensaje`: la frase la puede reescribir cualquiera.
+       */
+      motivo?: string;
+    }>(
+      `${environment.apiUrl}/api/v1/auth/candidato/solicitar-otp`,
+      { numeroDocumento: (numeroDocumento ?? '').trim(), correo: (correo ?? '').trim() },
+    );
+  }
+
+  /** Canjea el código por un token de acceso. 401 si no sirve, sin decir por qué. */
+  verificarCodigoAcceso(numeroDocumento: string, correo: string, codigo: string) {
+    return this.http.post<{ ok: boolean; token_acceso: string; candidato_id: number; minutos_validez: number }>(
+      `${environment.apiUrl}/api/v1/auth/candidato/verificar-otp`,
+      {
+        numeroDocumento: (numeroDocumento ?? '').trim(),
+        correo: (correo ?? '').trim(),
+        codigo: (codigo ?? '').trim(),
+      },
+    );
+  }
+
+  /**
+   * Precarga con el token de acceso. Devuelve la MISMA forma que `getPrefillPorDocumento`
+   * —el backend comparte la proyección— así que se aplica con el mismo mapeo.
+   */
+  getPrefillPorToken(token: string, incluirBiometria = false) {
+    let params = new HttpParams().set('token', (token ?? '').trim());
+    if (incluirBiometria) params = params.set('incluir_biometria', '1');
+    return this.http
+      .get<any>(this.url('candidatos/prefill-by-token/'), { params })
       .pipe(this.handle$());
   }
 }

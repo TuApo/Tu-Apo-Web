@@ -6,12 +6,29 @@
   <div class="fila1">
     <div class="cajabusqueda">
       @if (!mostrarFormulario) {
+        <mat-form-field appearance="fill" class="cedulaAux">
+          <mat-label> Tipo de documento </mat-label>
+          <mat-select [(ngModel)]="tipoDocBusqueda" [ngModelOptions]="{standalone: true}">
+            @for (t of tiposDoc; track t.codigo) {
+              <mat-option [value]="t.codigo">{{ t.descripcion }}</mat-option>
+            }
+          </mat-select>
+        </mat-form-field>
+
         <mat-form-field appearance="fill"
           class="cedulaAux">
           <mat-label> Escriba el número de cédula a buscar </mat-label>
           <input type="number" matInput [(ngModel)]="numeroCedula"
+            [ngModelOptions]="{standalone: true}"
             placeholder="Ej: 10058478963" min="0">
           </mat-form-field>
+
+        <mat-form-field appearance="fill" class="cedulaAux">
+          <mat-label> Fecha de expedición del documento </mat-label>
+          <input type="date" matInput [(ngModel)]="fechaExpedicionBusqueda"
+            [ngModelOptions]="{standalone: true}">
+          <mat-hint>Tal como aparece en tu documento. La pedimos para confirmar que es tuyo.</mat-hint>
+        </mat-form-field>
         }
 
         @if (!mostrarFormulario) {
@@ -959,7 +976,7 @@
                                                               min="0">
                                                             </mat-form-field>
                                                             <!-- Edades de los hijos -->
-                                                            @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0 && formHojaDeVida2.get('numHijosDependientes')?.value <= 5) {
+                                                            @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0) {
                                                               <div
                                                                 >
                                                                 @for (controlName of generarArrayHijos(); track controlName; let i = $index) {
@@ -973,7 +990,7 @@
                                                                 </div>
                                                               }
                                                               <!-- Quién los cuida -->
-                                                              @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0 && formHojaDeVida2.get('numHijosDependientes')?.value <= 5) {
+                                                              @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0) {
                                                                 <mat-form-field appearance="fill"
                                                                   >
                                                                   <mat-label>¿Quién cuida a los hijos?</mat-label>
@@ -985,14 +1002,14 @@
                                                                   </mat-select>
                                                                 </mat-form-field>
                                                               }
-                                                              @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0 && formHojaDeVida2.get('numHijosDependientes')?.value <= 5) {
+                                                              @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0) {
                                                                 <div class="datos"
                                                                   >
                                                                   <div formArrayName="hijos">
                                                                     @for (hijo of hijosFormArray.controls; track hijo; let i = $index) {
                                                                       <div
                                                                         [formGroupName]="i">
-                                                                        @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0 && formHojaDeVida2.get('numHijosDependientes')?.value <= 5) {
+                                                                        @if (formHojaDeVida2.get('numHijosDependientes')?.value > 0) {
                                                                           <h1
                                                                             style="margin-left: 20pt; margin-top: 15px; margin-bottom: 10px;">Información
                                                                           del Hijo {{ i + 1 }}</h1>

@@ -256,6 +256,33 @@ export class ParametrizacionS {
     );
   }
 
+  /**
+   * Tipos de identificación (CC / CE / PPT) ya desempacados de `datos` y ordenados.
+   *
+   * Los formularios públicos que buscan por `prefill-by-document` necesitan mandar
+   * `tipo_doc`, y tiene que ser EL MISMO catálogo que usa el formulario de contratación
+   * al registrar: si acá se escribiera una lista aparte, un candidato registrado como
+   * PPT no se encontraría nunca. Si el catálogo no responde, se devuelve CC sola, que
+   * cubre a la enorme mayoría y deja el formulario utilizable.
+   */
+  tiposIdentificacion(): Observable<{ codigo: string; descripcion: string }[]> {
+    const FALLBACK = [{ codigo: 'CC', descripcion: 'Cédula de Ciudadanía (CC)' }];
+    return this.bulkValores(['TIPOS_IDENTIFICACION'], true).pipe(
+      map(resp => {
+        const items = (resp?.results as any)?.['TIPOS_IDENTIFICACION'] ?? [];
+        const out = items
+          .filter((i: any) => i?.activo !== false)
+          .map((i: any) => ({
+            codigo: String(i?.datos?.codigo ?? '').trim(),
+            descripcion: String(i?.datos?.descripcion ?? i?.datos?.codigo ?? '').trim(),
+          }))
+          .filter((x: any) => x.codigo);
+        return out.length ? out : FALLBACK;
+      }),
+      catchError(() => of(FALLBACK))
+    );
+  }
+
   // --------------------
   // CRUD básico (opcional)
   // --------------------

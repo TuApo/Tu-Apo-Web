@@ -31,6 +31,15 @@
 
       <div class="search-body">
         <mat-form-field appearance="outline" class="v-field full-width">
+          <mat-label>Tipo de documento</mat-label>
+          <mat-select formControlName="tipoDoc">
+            @for (t of tiposDoc; track t.codigo) {
+              <mat-option [value]="t.codigo">{{ t.descripcion }}</mat-option>
+            }
+          </mat-select>
+        </mat-form-field>
+
+        <mat-form-field appearance="outline" class="v-field full-width">
           <mat-label>Número de documento</mat-label>
           <input matInput type="text" formControlName="numeroCedula" placeholder="Ej: 10058478963" inputmode="numeric"
             (keyup.enter)="buscarCedula()" />
@@ -43,8 +52,17 @@
           }
         </mat-form-field>
 
+        <mat-form-field appearance="outline" class="v-field full-width">
+          <mat-label>Fecha de expedición del documento</mat-label>
+          <input matInput type="date" formControlName="fechaExpedicion" (keyup.enter)="buscarCedula()" />
+          <mat-hint>Tal como aparece en tu documento. La pedimos para confirmar que es tuyo.</mat-hint>
+          @if (f.fechaExpedicion.hasError('required')) {
+            <mat-error>Obligatorio</mat-error>
+          }
+        </mat-form-field>
+
         <button mat-flat-button class="v-btn-primary full-width" (click)="buscarCedula()"
-          [disabled]="f.numeroCedula.invalid || searching">
+          [disabled]="f.numeroCedula.invalid || f.fechaExpedicion.invalid || searching">
           @if (!searching) {
             <mat-icon>search</mat-icon>
           }

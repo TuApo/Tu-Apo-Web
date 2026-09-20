@@ -23,9 +23,21 @@
     <!-- ══ Documento del trabajador ══ -->
     <section class="bloque-documento">
       <label class="campo-doc">
+        <span>TIPO DE DOCUMENTO:</span>
+        <select formControlName="tipoDoc">
+          @for (t of tiposDoc; track t.codigo) {
+            <option [value]="t.codigo">{{ t.descripcion }}</option>
+          }
+        </select>
+      </label>
+      <label class="campo-doc">
         <span>N° DE CÉDULA:</span>
         <input type="text" inputmode="numeric" formControlName="numeroCedula"
           placeholder="Solo números" autocomplete="off" />
+      </label>
+      <label class="campo-doc">
+        <span>FECHA DE EXPEDICIÓN:</span>
+        <input type="date" formControlName="fechaExpedicion" autocomplete="off" />
       </label>
       <button type="button" class="btn-secundario" (click)="buscarCandidato()" [disabled]="cargandoCandidato">
         <mat-icon>search</mat-icon>

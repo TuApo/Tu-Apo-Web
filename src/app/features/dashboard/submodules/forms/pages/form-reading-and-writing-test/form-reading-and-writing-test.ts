@@ -10,6 +10,7 @@ import Swal from 'sweetalert2';
 import { SharedModule } from '../../../../../../shared/shared-module';
 import { CandidatoNewS } from '../../../../../../shared/services/candidato-new/candidato-new-s';
 import { DocumentManagementS } from '../../../../../../shared/services/document-management-s/document-management-s';
+import { ParametrizacionS } from '../../services/parametrizacion/parametrizacion-s';
 
 /** Un dibujo del punto 1 con su palabra y las letras que ya vienen impresas. */
 interface PalabraDibujo {
@@ -124,18 +125,33 @@ export class FormReadingAndWritingTest implements OnInit {
   guardando = false;
   guardado = false;
   cargandoCandidato = false;
+
+  // Catálogo de tipos de documento (mismo que usa el formulario de contratación).
+  tiposDoc: { codigo: string; descripcion: string }[] = [
+    { codigo: 'CC', descripcion: 'Cédula de Ciudadanía (CC)' },
+  ];
+
   nombreCompleto: string | null = null;
 
   constructor(
     private fb: FormBuilder,
     private route: ActivatedRoute,
     private candidatoS: CandidatoNewS,
+    private parametrizacionS: ParametrizacionS,
     private documentS: DocumentManagementS,
     private cdr: ChangeDetectorRef,
     private title: Title,
   ) {
     this.form = this.fb.group({
-      numeroCedula: ['', [Validators.required, Validators.pattern(/^\d{5,15}$/)]],
+      numeroCedula: ['', [Validators.required, Validators.pattern(/^[Xx]?\d{5,15}$/)]],
+      // La búsqueda va por `prefill-by-document`, la vía anónima: exige tipo de documento
+      // y fecha de expedición además del número. Acá la fecha va SIN `required` a
+      // propósito: el prefill es una comodidad (rellena nombre y encabezado), no un
+      // requisito para presentar la prueba. Sin fecha simplemente no se consulta y la
+      // persona escribe el encabezado a mano, que es como funcionaba antes.
+      tipoDoc: ['CC'],
+      fechaExpedicion: [''],
+
       nombre: ['', Validators.required],
       edad: ['', Validators.required],
       escolaridad: ['', Validators.required],
@@ -156,6 +172,11 @@ export class FormReadingAndWritingTest implements OnInit {
   }
 
   ngOnInit(): void {
+    this.parametrizacionS.tiposIdentificacion().subscribe(tipos => {
+      this.tiposDoc = tipos;
+      this.cdr.markForCheck();
+    });
+
     this.title.setTitle('Prueba de lecto-escritura');
 
     // La temporal llega como parámetro de ruta (/:empresa) o en la query, igual
@@ -236,15 +257,28 @@ export class FormReadingAndWritingTest implements OnInit {
   // ── Candidato ──
   buscarCandidato(): void {
     const cedula = String(this.form.get('numeroCedula')?.value || '').trim();
-    if (!/^\d{5,15}$/.test(cedula)) {
+    if (!/^[Xx]?\d{5,15}$/.test(cedula)) {
       Swal.fire('Documento inválido', 'Escriba el número de documento, solo dígitos.', 'warning');
+      return;
+    }
+
+    const tipoDoc = String(this.form.get('tipoDoc')?.value || 'CC').trim();
+    const fechaExpedicion = this.aIsoFecha(this.form.get('fechaExpedicion')?.value);
+    if (!fechaExpedicion) {
+      // Sin el segundo factor no hay consulta posible. No es un error: se avisa y la
+      // persona sigue llenando el encabezado a mano.
+      Swal.fire(
+        'Falta la fecha de expedición',
+        'Para traer tus datos necesitamos la fecha de expedición del documento. Si no la tienes a mano, escribe el encabezado a mano y continúa.',
+        'info'
+      );
       return;
     }
 
     this.cargandoCandidato = true;
     this.cdr.markForCheck();
 
-    this.candidatoS.getCandidatoPorDocumento(cedula, true).subscribe({
+    this.candidatoS.getPrefillPorDocumento(tipoDoc, cedula, fechaExpedicion).subscribe({
       next: (res: any) => {
         const cand = Array.isArray(res) ? (res[0] ?? null) : res;
         this.cargandoCandidato = false;
@@ -614,5 +648,21 @@ export class FormReadingAndWritingTest implements OnInit {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Normaliza a `YYYY-MM-DD`, que es lo que espera `fecha_expedicion`. Se usa la fecha
+   * LOCAL y no `toISOString()`, que convierte a UTC y en Colombia (UTC-5) devolvía el día
+   * anterior para cualquier fecha elegida antes de las 7 p. m.
+   */
+  private aIsoFecha(v: any): string {
+    if (!v) return '';
+    if (v instanceof Date && !isNaN(v.getTime())) {
+      const mm = String(v.getMonth() + 1).padStart(2, '0');
+      const dd = String(v.getDate()).padStart(2, '0');
+      return `${v.getFullYear()}-${mm}-${dd}`;
+    }
+    const s = String(v).trim();
+    return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.substring(0, 10) : '';
   }
 }
