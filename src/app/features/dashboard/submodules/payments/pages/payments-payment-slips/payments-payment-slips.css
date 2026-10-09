@@ -1,15 +1,27 @@
 .fondo {
-  height: 100vh;
-  width: 100vw;
+  /* min-height y no height: con el carrusel encima la tarjeta puede no caber en una sola
+     pantalla, y con height fija se cortaba en vez de permitir bajar. */
+  min-height: 100vh;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 24px 0;
   background: linear-gradient(120deg, #eeeeee 50%, #febb2e 40%);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+/* Carrusel y tarjeta comparten ancho para que el banner quede alineado con el contenido. */
+.columna {
+  width: min(1200px, 92vw);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
 mat-card{
   margin-top: 0;
-  max-width: 80vw;
+  max-width: 100%;
 }
 
 /* Header */
