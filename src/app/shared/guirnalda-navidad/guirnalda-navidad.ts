@@ -11,9 +11,10 @@ const CLAVE_PREFERENCIA = 'tuapo.temporada.adornos.navidad';
 /** Únicas rutas con guirnalda: nunca sobre formularios, nómina, video ni documentos. */
 const RUTAS_CON_GUIRNALDA = new Set(['/']);
 
-/** 1 de diciembre a 6 de enero, en la fecha local de quien visita. */
+/** 10 de noviembre a 6 de enero, en la fecha local de quien visita. */
 function enTemporada(hoy: Date): boolean {
-  return hoy.getMonth() === 11 || (hoy.getMonth() === 0 && hoy.getDate() <= 6);
+  const mes = hoy.getMonth();
+  return (mes === 10 && hoy.getDate() >= 10) || mes === 11 || (mes === 0 && hoy.getDate() <= 6);
 }
 
 function rutaPermitida(url: string): boolean {
