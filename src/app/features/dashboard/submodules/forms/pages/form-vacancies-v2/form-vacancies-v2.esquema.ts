@@ -58,6 +58,12 @@ export interface CampoDef {
   /** Ocupa la fila completa en escritorio. */
   ancho?: 'completo';
   /**
+   * Solo en CAMPOS_HIJO: 2 = se pide en «Datos de sus hijos» (segunda parte, después del aviso de
+   * entrevista); sin marca = en el paso «Hijos» de la primera parte (hoy, solo la fecha de nacimiento).
+   * 20-nov-2026.
+   */
+  fase?: 2;
+  /**
    * Bloquea pegar, soltar y autocompletar. Solo para los dos campos del documento: una
    * cédula mal tecleada y confirmada con Ctrl+V es una ficha que no se puede volver a
    * encontrar.
@@ -71,20 +77,34 @@ export interface PasoDef {
   ayuda?: string;
   campos: CampoDef[];
   /** Pasos con comportamiento propio que el renderizador genérico no cubre. */
-  especial?: 'autorizacion' | 'identificacion' | 'identidad' | 'hijos' | 'hermanos' | 'documentos' | 'revisar';
+  especial?: 'autorizacion' | 'identificacion' | 'foto' | 'identidad' | 'correo' | 'hijos' | 'hijosDetalle' | 'hermanos' | 'documentos' | 'revisar';
+  /**
+   * La sección no aparece (ni en la barra ni al avanzar) si, con lo ya respondido, ninguna de sus
+   * preguntas aplica. Para las secciones de la segunda parte (20-nov-2026).
+   */
+  saltarSiVacio?: boolean;
   /**
    * Puntos del recorrido con consecuencia propia:
-   *  - 'contratacion': ya hay lo suficiente para llevar a la persona a contratación.
-   *  - 'cuenta': al LLEGAR a este paso se le crea el acceso a tesoro.tuapo.co, se le
-   *    muestran sus datos de entrada y le sale el correo con ellos, sin esperar al final.
+   *  - 'cuenta': al LLEGAR a este paso (con los anteriores completos) termina la PRIMERA PARTE:
+   *    sale «¡FELICITACIONES! YA ESTÁS LISTO PARA TU ENTREVISTA.», se encolan los robots de
+   *    antecedentes y empieza la segunda parte. El nombre es histórico: hasta el 20-nov-2026 aquí
+   *    también se creaba la cuenta de tesoro.tuapo.co; desde entonces se crea al «Enviar».
    */
-  hito?: 'contratacion' | 'cuenta';
+  hito?: 'cuenta';
 }
 
 const SI_NO = [
   { codigo: 'SI', descripcion: 'Sí' },
   { codigo: 'NO', descripcion: 'No' },
 ];
+
+/**
+ * Nivel educativo del hijo (ficha técnica, req. 13). Lista fija porque aún no hay catálogo en
+ * Parametrización; mismos códigos que la entrevista de TesoroApp (sin tildes: el guardado las quita).
+ */
+const NIVELES_EDUCATIVOS_HIJO = ['PREESCOLAR', 'PRIMARIA', 'SECUNDARIA', 'TECNICO O TECNOLOGO', 'UNIVERSITARIO', 'NINGUNO']
+  .map(codigo => ({ codigo, descripcion: codigo.charAt(0) + codigo.slice(1).toLowerCase() }));
+
 
 /**
  * RF-013: dominios de correo más usados por los candidatos. Es una lista fija a propósito
@@ -177,6 +197,30 @@ export const NIVELES_SUPERIORES = [
   { codigo: 'OTRO', descripcion: 'Otro' },
 ];
 
+/**
+ * `estudios_extra` guardado -> la opción de NIVELES_SUPERIORES que le toca, o '' si no casa con
+ * ninguna. La Entrevista de TesoroApp guarda sin tildes ("TECNOLOGO") y el formulario viejo dejaba
+ * varias marcas ("NINGUNA,TÉCNICO"): precargado tal cual, el select se veía vacío pero el control
+ * tenía valor, así que el "obligatorio con Otros" se daba por cumplido sin una opción elegida.
+ */
+export function nivelSuperiorDeEstudiosExtra(v: unknown): string {
+  const plano = (x: unknown) =>
+    String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+  for (const pieza of String(v ?? '').split(',')) {
+    const op = NIVELES_SUPERIORES.find(n => plano(n.codigo) === plano(pieza));
+    if (op) return op.codigo;
+  }
+  return '';
+}
+
+/**
+ * Mensaje al completar la PRIMERA FASE (20-nov-2026, requerimiento de Selección): los datos que
+ * necesita para pasar a entrevista son los obligatorios de los pasos anteriores al hito
+ * (`hito: 'cuenta'`, que desde el 20-nov-2026 vuelve a ser Tallas: el aviso sale después de la
+ * Evaluación ocupacional). Texto literal del requerimiento.
+ */
+export const MENSAJE_LISTO_ENTREVISTA = '¡FELICITACIONES! YA ESTÁS LISTO PARA TU ENTREVISTA.';
+
 /** Respuesta de "¿hace cuánto vive en la zona?" que hace innecesaria la anterior (RF-031). */
 export const VIVE_DE_TODA_LA_VIDA = ['TODO LA VIDA', 'TODA LA VIDA'];
 
@@ -213,10 +257,12 @@ export const PASOS: PasoDef[] = [
   },
 
   // ─────────────────────────────────────────────────────────────────────────
+  // El documento va solo y de primero: es la llave de la ficha y lo que necesita la foto
+  // de perfil —el paso siguiente— para guardarse en el momento (RF-021).
   {
-    clave: 'personales',
-    titulo: 'Sus datos personales',
-    ayuda: 'Escríbalos igual a como aparecen en el documento.',
+    clave: 'documento',
+    titulo: 'Su número de documento',
+    ayuda: 'Escríbalo igual a como aparece en el documento, sin puntos ni espacios.',
     campos: [
       { name: 'tipoDoc', label: 'Tipo de documento', tipo: 'select', cat: 'TIPOS_IDENTIFICACION', req: true },
       {
@@ -228,6 +274,26 @@ export const PASOS: PasoDef[] = [
         name: 'numeroCedula2', label: 'Confirme el número de documento', tipo: 'tel', req: true,
         maxlength: 15, sinPegar: true, ayuda: 'Escríbalo otra vez. No se puede pegar.',
       },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // La foto de perfil es dato de primera: vivía al cierre y quien abandonaba a mitad dejaba
+  // una ficha sin cara. Aquí ya hay documento, así que se sube apenas se captura.
+  {
+    clave: 'foto',
+    titulo: 'Su foto',
+    ayuda: 'De frente y con la cara despejada. La necesitamos para su entrevista. Puede tomarla con la cámara o subir una que ya tenga.',
+    especial: 'foto',
+    campos: [],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'personales',
+    titulo: 'Sus datos personales',
+    ayuda: 'Escríbalos igual a como aparecen en el documento.',
+    campos: [
       { name: 'pApellido', label: 'Primer apellido', tipo: 'texto', req: true, regla: 'nombre' },
       { name: 'sApellido', label: 'Segundo apellido', tipo: 'texto', regla: 'nombre', ayuda: 'Déjelo vacío si no tiene.' },
       { name: 'pNombre', label: 'Primer nombre', tipo: 'texto', req: true, regla: 'nombre' },
@@ -237,7 +303,6 @@ export const PASOS: PasoDef[] = [
         name: 'rh', label: 'Tipo de sangre (RH)', tipo: 'select', cat: 'RH', req: true,
         ayuda: 'Si no lo sabe, se confirma en el examen médico.',
       },
-      { name: 'lateralidad', label: '¿Es diestro o zurdo?', tipo: 'select', cat: 'DOMINANCIA_MANUAL', req: true },
       // RF-013: el correo se pide partido. El usuario NO admite "@": si se escribe, se
       // quita y se avisa en pantalla, que es justo el error que más fichas dejaba sin
       // buzón al que mandar la citación.
@@ -260,13 +325,27 @@ export const PASOS: PasoDef[] = [
   },
 
   // ─────────────────────────────────────────────────────────────────────────
-  // RF-020: la cédula se pide ACÁ, en el tercer paso, y bloquea el avance. Antes vivía en
+  // Confirmación del correo (2026-11-04): OBLIGATORIA. Al entrar se le envía un código al
+  // correo que acaba de escribir; sin escribirlo (o sin pulsar el botón del correo) no avanza.
+  // Es a donde le llegan la citación y sus datos de acceso: un correo mal escrito es una
+  // persona a la que no hay cómo avisarle. No se pide si entró con el código de acceso que le
+  // llegó a ese mismo correo, ni si ya lo había confirmado antes.
+  {
+    clave: 'correo',
+    titulo: 'Confirme su correo',
+    ayuda: 'Le enviamos un código de 6 números. Escríbalo aquí o pulse el botón del correo.',
+    especial: 'correo',
+    campos: [],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // RF-020: la cédula se pide ACÁ, al principio, y bloquea el avance. Antes vivía en
   // el paso 17 y se podía recorrer casi todo el formulario sin haberla cargado; como es el
   // insumo de selección y afiliación, quien abandonaba dejaba una ficha inservible.
   {
     clave: 'identidad',
     titulo: 'Foto de su documento',
-    ayuda: 'Las dos caras, con buena luz y sin reflejos. Sin esto no podemos continuar.',
+    ayuda: 'Las dos caras, con buena luz y sin reflejos. Sin ellas no podemos hacerle la entrevista: si no lo tiene a mano, siga y súbalas antes de ir a la oficina.',
     especial: 'identidad',
     campos: [],
   },
@@ -310,23 +389,6 @@ export const PASOS: PasoDef[] = [
         cat: 'HACE_CUENTO_ZONA', req: true,
         ayuda: 'Si siempre ha vivido ahí, elija "toda la vida" y no le pedimos la dirección anterior.',
       },
-      // RF-030/031/032: la residencia anterior va JUNTO al tiempo de residencia, estructurada
-      // como cualquier otra ubicación, y solo se muestra cuando la respuesta anterior la hace
-      // necesaria. Quien vive ahí toda la vida no ve ninguno de estos tres campos.
-      {
-        name: 'departamentoAnterior', label: 'Departamento donde vivía antes', tipo: 'depto',
-        alimenta: 'municipioAnterior', siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA, req: true,
-      },
-      {
-        name: 'municipioAnterior', label: 'Municipio donde vivía antes', tipo: 'municipio',
-        siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA, req: true,
-      },
-      {
-        name: 'razonCambioResidencia', label: '¿Por qué se cambió?', tipo: 'texto',
-        siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA,
-      },
-      { name: 'zonasConocidas', label: '¿Qué zonas del país conoce?', tipo: 'texto' },
-      { name: 'preferenciaResidencia', label: '¿Dónde le gustaría vivir?', tipo: 'texto' },
       { name: 'numCelular', label: 'Número de celular', tipo: 'tel', req: true, regla: 'celular', maxlength: 10, ayuda: '10 números que empiezan por 3.' },
       // Casi siempre el WhatsApp es el mismo celular. Preguntarlo evita teclear dos veces
       // diez dígitos —y evita la errata que deja la citación sin llegar—.
@@ -346,19 +408,17 @@ export const PASOS: PasoDef[] = [
         siCampo: 'whatsappIgualCelular', siValor: ['NO'],
         ayuda: 'Sin el indicativo: ese va en la lista de al lado.',
       },
-      {
-        name: 'planDatos', label: '¿Tiene plan de datos en el celular?', tipo: 'si_no', fijas: SI_NO,
-        ancho: 'completo',
-        ayuda: 'Nos dice si podemos mandarle la citación por WhatsApp o si toca llamarlo.',
-      },
     ],
   },
 
   // ─────────────────────────────────────────────────────────────────────────
+  // El título NO cambia aunque el paso ya pregunte más que el estado civil: ms-hr
+  // (EstadoFormularioServiceTest) compara clave y título de cada paso con este esquema, y los lee
+  // con una expresión que espera `titulo:` en la línea justo debajo de `clave:` (sin comentarios).
   {
     clave: 'pareja',
     titulo: 'Estado civil',
-    ayuda: 'Si vive en pareja, le pedimos unos datos más.',
+    ayuda: 'Cuéntenos con quién vive. Si vive en pareja, le pedimos unos datos más.',
     campos: [
       // Catálogo ESTADOS_CIVILES, no ESTADO_CIVIL: son dos meta tablas distintas para lo
       // mismo. La segunda solo tiene tres valores (SOLTERO / CASADO / UNION_LIBRE) y su
@@ -366,18 +426,12 @@ export const PASOS: PasoDef[] = [
       // silencio lo que no sean los códigos de dos letras—. Esta es la que ya usan el 90 %
       // del histórico, el cruce, TesoroApp y el formulario de contratación.
       { name: 'estadoCivil', label: 'Estado civil', tipo: 'select', cat: 'ESTADOS_CIVILES', req: true, ancho: 'completo' },
-      { name: 'viveConyuge', label: '¿Vive con su pareja?', tipo: 'si_no', fijas: SI_NO, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'nombresConyuge', label: 'Nombres de la pareja', tipo: 'texto', regla: 'nombre', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'apellidosConyuge', label: 'Apellidos de la pareja', tipo: 'texto', regla: 'nombre', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'documentoIdentidadConyuge', label: 'Documento de la pareja', tipo: 'tel', maxlength: 15, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'telefonoConyuge', label: 'Teléfono de la pareja', tipo: 'tel', regla: 'celular', maxlength: 10, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'ocupacionConyuge', label: '¿A qué se dedica?', tipo: 'select', cat: 'OCUPACIONES', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      // RF-036: mismo patrón de ubicación que la residencia (departamento → municipio →
-      // barrio → dirección guiada).
-      { name: 'departamentoConyuge', label: 'Departamento de la pareja', tipo: 'depto', alimenta: 'municipioConyuge', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'municipioConyuge', label: 'Municipio de la pareja', tipo: 'municipio', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'barrioConyuge', label: 'Barrio o vereda', tipo: 'texto', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
-      { name: 'direccionConyuge', label: 'Dirección de residencia de la pareja', tipo: 'direccion', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'], ancho: 'completo' },
+      // 20-nov-2026 (requerimiento de Selección: datos para pasar a entrevista): «¿Con quién vive?»
+      // y «¿Cómo considera su relación familiar?» son de la primera fase, así que van ANTES del
+      // hito (Evaluación). Vivían en «Su hogar» (paso 20) y en «Evaluación ocupacional» (paso 14).
+      // Mismos `name`: el payload no cambia.
+      { name: 'conQuienViveChecks', label: '¿Con quién vive?', tipo: 'multi', cat: 'CATALOGO_CON_QUIEN_VIVE', req: true, ancho: 'completo' },
+      { name: 'relacionFamiliar', label: '¿Cómo es su relación familiar?', tipo: 'select', cat: 'RELACION_FAMILIAR', req: true, ancho: 'completo' },
     ],
   },
 
@@ -389,7 +443,9 @@ export const PASOS: PasoDef[] = [
     especial: 'hijos',
     campos: [
       { name: 'numHijosDependientes', label: '¿Cuántos hijos dependen de usted?', tipo: 'select', cat: 'NUMERO_HIJOS', req: true, ancho: 'completo' },
-      { name: 'cuidadorHijos', label: '¿Quién los cuida mientras usted trabaja?', tipo: 'select', cat: 'CUIDADOR_HIJOS', siCampo: 'numHijosDependientes', siValor: ['@MAYOR_QUE_CERO'], ancho: 'completo' },
+      // 11-nov-2026: obligatorio con hijos. La Entrevista lo exige («Quién los cuida») y, si
+      // llegaba vacío, la entrevista no quedaba como realizada hasta preguntarlo en la oficina.
+      { name: 'cuidadorHijos', label: '¿Quién los cuida mientras usted trabaja?', tipo: 'select', cat: 'CUIDADOR_HIJOS', req: true, siCampo: 'numHijosDependientes', siValor: ['@MAYOR_QUE_CERO'], ancho: 'completo' },
     ],
   },
 
@@ -406,54 +462,17 @@ export const PASOS: PasoDef[] = [
         req: true, ancho: 'completo',
         ayuda: 'El último grado que aprobó. Si estudió después del colegio, elija "Otros".',
       },
-      // RF-017: el nivel de educación superior es un detalle DEL GRADO, así que sí cuelga de
-      // él. La carrera no: se pregunta abajo, en la rama que corresponda, porque "qué estudia"
-      // y "qué estudió" son la misma pregunta en dos tiempos y no tiene sentido hacerla dos veces.
-      {
-        name: 'nivelEducacionSuperior', label: 'Nivel de educación superior', tipo: 'select',
-        fijas: NIVELES_SUPERIORES, req: true, siCampo: 'escolaridad', siValor: ['OTROS'],
-      },
 
       { name: 'estudiaActualmente', label: '¿Estudia actualmente?', tipo: 'si_no', fijas: SI_NO, req: true, ancho: 'completo' },
 
-      // ── Todo lo de abajo cuelga de "¿Estudia actualmente?" y de nada más ──────────
-      //
-      // Antes colgaba del grado de escolaridad, que es de lo que se quejaba quien lo usa:
-      // están escritas debajo de "¿Estudia actualmente?", así que responden a esa pregunta.
+      // 20-nov-2026: el detalle (qué estudia o qué título tiene, dónde y en qué año, y el nivel
+      // superior si eligió «Otros») se pide en «Detalle de sus estudios», en la segunda parte.
+      // Sigue colgando de "¿Estudia actualmente?" y del grado, que se responden aquí.
       // Las seis van a las MISMAS columnas (`titulo_obtenido`, `institucion`,
       // `anio_finalizacion`): la formación es una sola fila y `estudia_actualmente` es lo
       // que dice si está en curso o cerrada.
 
-      // Si estudia AHORA
-      {
-        name: 'queEstudiaActualmente', label: '¿Qué está estudiando?', tipo: 'texto', req: true,
-        siCampo: 'estudiaActualmente', siValor: ['SI'],
-        ayuda: 'Ejemplo: Técnico en producción agrícola, o el grado que está cursando.',
-      },
-      {
-        name: 'institucionActual', label: '¿En qué colegio o institución?', tipo: 'texto', req: true,
-        siCampo: 'estudiaActualmente', siValor: ['SI'],
-      },
-      {
-        name: 'anoFinalizacionPrevisto', label: '¿En qué año termina?', tipo: 'select',
-        cat: '@ANIOS_ADELANTE', siCampo: 'estudiaActualmente', siValor: ['SI'],
-      },
 
-      // Si YA NO estudia. Ninguna es obligatoria: quien eligió "Sin estudio" las deja en
-      // blanco y sigue, sin que haya que esconderlas con una condición sobre el grado.
-      {
-        name: 'tituloObtenido', label: 'Título obtenido', tipo: 'texto',
-        siCampo: 'estudiaActualmente', siValor: ['NO'],
-        ayuda: 'Ejemplo: Bachiller académico. Si no terminó ningún estudio, déjelo vacío.',
-      },
-      {
-        name: 'nombreInstitucion', label: 'Nombre del colegio o institución', tipo: 'texto',
-        siCampo: 'estudiaActualmente', siValor: ['NO'],
-      },
-      {
-        name: 'anoFinalizacion', label: 'Año en que terminó', tipo: 'select', cat: '@ANIOS',
-        siCampo: 'estudiaActualmente', siValor: ['NO'],
-      },
       // RF-038: "Estudios adicionales" se retiró. Clasificaba con el MISMO catálogo que el
       // grado, así que era la misma pregunta hecha dos veces en la misma pantalla.
     ],
@@ -464,187 +483,31 @@ export const PASOS: PasoDef[] = [
     clave: 'experiencia',
     titulo: 'Experiencia laboral',
     ayuda: 'Cuéntenos qué sabe hacer en flores. Si nunca ha trabajado formalmente, elija "No".',
-    // Hito: al terminar este paso ya hay lo suficiente para llevar a la persona a
-    // contratación (identidad, residencia, contacto, estudios y experiencia en flores).
-    hito: 'contratacion',
+    // 12-nov-2026: este paso ya NO es el hito de «Ya tenemos lo necesario». Desde el 17-nov-2026
+    // el aviso (con la cuenta y los robots) sale al llegar al paso siguiente, Evaluación.
     campos: [
       { name: 'experienciaLaboral', label: '¿Tiene experiencia laboral?', tipo: 'si_no', fijas: SI_NO, req: true, ancho: 'completo' },
-      { name: 'nombreEmpresa1', label: 'Última empresa donde trabajó', tipo: 'texto', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'telefonosEmpresa1', label: 'Teléfono de la empresa', tipo: 'tel', regla: 'empresa', maxlength: 10, siCampo: 'experienciaLaboral', siValor: ['SI'], ayuda: 'Fijo: empieza por 60. Celular: empieza por 3.' },
-      // RF-044: la ubicación de la empresa va junto a los datos de la empresa.
-      { name: 'departamentoEmpresa1', label: 'Departamento de la empresa', tipo: 'depto', alimenta: 'municipioEmpresa1', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'municipioEmpresa1', label: 'Municipio de la empresa', tipo: 'municipio', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'barrioEmpresa1', label: 'Barrio o vereda de la empresa', tipo: 'texto', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'direccionEmpresa1', label: 'Dirección de la empresa', tipo: 'direccion', siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo' },
+      // 20-nov-2026 (requerimiento de Selección: datos para pasar a entrevista): de cada empresa son
+      // OBLIGATORIOS nombre, cargo, tiempo laborado, fecha y motivo de retiro, y van de primeros.
+      // Lo demás de la empresa (teléfono, ubicación, jefe), las labores y si trabaja hoy se piden en
+      // «Detalle de su experiencia», en la segunda parte.
+      { name: 'nombreEmpresa1', label: 'Última empresa donde trabajó', tipo: 'texto', req: true, siCampo: 'experienciaLaboral', siValor: ['SI'] },
       // RF-043: el cargo del CANDIDATO, distinto del cargo del jefe.
-      { name: 'cargoEmpresa1', label: 'Cargo que desempeñaba USTED', tipo: 'texto', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'fechaRetiro1', label: 'Fecha de retiro', tipo: 'fecha3', siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo' },
-      { name: 'motivoRetiro1', label: 'Motivo del retiro', tipo: 'select', cat: 'CATALOGO_MOTIVOS_RETIRO', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      // RF-043/044: bloque de REFERENCIACIÓN. Quién responde por usted en esa empresa, con
-      // su propio teléfono: el conmutador de la empresa y el celular del jefe no son lo mismo.
-      { name: 'nombreJefe1', label: 'Referencia laboral · nombres del jefe inmediato', tipo: 'texto', regla: 'nombre', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'apellidoJefe1', label: 'Referencia laboral · apellidos del jefe inmediato', tipo: 'texto', regla: 'nombre', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'cargoJefe1', label: 'Referencia laboral · cargo del jefe', tipo: 'texto', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'telefonoJefe1', label: 'Referencia laboral · teléfono de contacto del jefe', tipo: 'tel', regla: 'empresa', maxlength: 10, siCampo: 'experienciaLaboral', siValor: ['SI'], ayuda: 'El número donde podamos hablar con él, no el de la empresa.' },
-      { name: 'areaExperiencia', label: '¿En qué área tiene experiencia?', tipo: 'multi', cat: 'AREAS_EXPERIENCIA', siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo' },
-      { name: 'laboresCultivo', label: 'Labores de cultivo que sabe hacer', tipo: 'multi', cat: 'LABORES_CULTIVO', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'laboresPoscosecha', label: 'Labores de poscosecha que sabe hacer', tipo: 'multi', cat: 'LABORES_POSCOSECHA', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'laboresMantenimiento', label: 'Labores de mantenimiento que sabe hacer', tipo: 'multi', cat: 'LABORES_MANTENIMIENTO', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'laboresSupervision', label: 'Labores de supervisión que sabe hacer', tipo: 'multi', cat: 'LABORES_SUPERVISION', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'tiempoExperiencia', label: 'Tiempo total de experiencia', tipo: 'select', cat: 'TIEMPO_EXPERIENCIA', siCampo: 'experienciaLaboral', siValor: ['SI'] },
-      { name: 'empresas_laborado', label: 'Otras empresas de flores donde trabajó', tipo: 'texto', siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo', ayuda: 'Sepárelas con comas.' },
-      { name: 'estaTrabajando', label: '¿Está trabajando actualmente?', tipo: 'si_no', fijas: SI_NO, ancho: 'completo' },
-      { name: 'empresaActual', label: 'Empresa actual', tipo: 'texto', siCampo: 'estaTrabajando', siValor: ['SI'] },
-      { name: 'tipoTrabajo', label: '¿Empleado o independiente?', tipo: 'select', cat: 'TIPO_TRABAJO', siCampo: 'estaTrabajando', siValor: ['SI'] },
-      { name: 'tipoContrato', label: 'Tipo de contrato', tipo: 'select', cat: 'TIPOS_CONTRATOS', siCampo: 'estaTrabajando', siValor: ['SI'] },
-      { name: 'trabajoAntes', label: '¿Trabajó antes con nosotros?', tipo: 'si_no', fijas: SI_NO },
-      { name: 'solicitoAntes', label: '¿Solicitó empleo antes con nosotros?', tipo: 'si_no', fijas: SI_NO },
-      { name: 'tieneVehiculo', label: '¿Tiene vehículo?', tipo: 'si_no', fijas: SI_NO },
-      { name: 'licenciaConduccion', label: 'Licencia de conducción N°', tipo: 'texto', siCampo: 'tieneVehiculo', siValor: ['SI'] },
-      { name: 'categoriaLicencia', label: 'Categoría de la licencia', tipo: 'texto', siCampo: 'tieneVehiculo', siValor: ['SI'] },
-    ],
-  },
-
-  // ─────────────────────────────────────────────────────────────────────────
-  {
-    clave: 'tallas',
-    titulo: 'Tallas de dotación',
-    ayuda: 'Las tallas se muestran según el sexo que registró.',
-    // Hito: al llegar aquí la persona ya pasó por el hito de contratación, así que su acceso
-    // a tesoro.tuapo.co se crea YA —con su aviso en pantalla y su correo— en vez de esperar
-    // al envío final. Quien abandona el formulario a mitad se queda igualmente con su cuenta.
-    hito: 'cuenta',
-    campos: [
-      { name: 'tallaChaqueta', label: 'Talla de chaqueta', tipo: 'select', cat: '@TALLA_CHAQUETA', req: true },
-      { name: 'tallaPantalon', label: 'Talla de pantalón', tipo: 'select', cat: '@TALLA_PANTALON', req: true },
-      { name: 'tallaCamisa', label: 'Talla de camisa', tipo: 'select', cat: '@TALLA_CAMISA', req: true },
-      { name: 'tallaCalzado', label: 'Talla de calzado', tipo: 'select', cat: 'TALLAS_CALZADO', req: true },
-    ],
-  },
-
-  // ─────────────────────────────────────────────────────────────────────────
-  {
-    clave: 'emergencia',
-    titulo: 'A quién llamamos en una emergencia',
-    ayuda: 'Debe ser otra persona, no usted mismo.',
-    campos: [
-      // RF-033: nombre y apellido separados.
-      { name: 'nombresFamiliarEmergencia', label: 'Nombres del contacto', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'apellidosFamiliarEmergencia', label: 'Apellidos del contacto', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'parentescoFamiliarEmergencia', label: '¿Qué es suyo?', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
-      { name: 'telefonoFamiliarEmergencia', label: 'Teléfono', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
-      { name: 'ocupacionFamiliar_Emergencia', label: '¿A qué se dedica?', tipo: 'select', cat: 'OCUPACIONES' },
-      // RF-035: ubicación estructurada. RF-034: la etiqueta dice de quién es la dirección.
-      { name: 'departamentoFamiliarEmergencia', label: 'Departamento donde vive el contacto', tipo: 'depto', alimenta: 'municipioFamiliarEmergencia' },
-      { name: 'municipioFamiliarEmergencia', label: 'Municipio donde vive el contacto', tipo: 'municipio' },
-      { name: 'barrioFamiliarEmergencia', label: 'Barrio o vereda del contacto', tipo: 'texto' },
-      { name: 'direccionFamiliarEmergencia', label: 'Dirección de RESIDENCIA del contacto', tipo: 'direccion', ancho: 'completo', ayuda: 'La dirección de su casa, no la del trabajo.' },
-    ],
-  },
-
-  // ─────────────────────────────────────────────────────────────────────────
-  {
-    clave: 'ref_personales',
-    titulo: 'Referencias personales',
-    ayuda: 'Dos personas que lo conozcan y no sean de su familia.',
-    campos: [
-      // RF-040: nombres y apellidos separados también en las referencias.
-      { name: 'nombresReferenciaPersonal1', label: 'Referencia 1 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'apellidosReferenciaPersonal1', label: 'Referencia 1 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'telefonoReferencia1', label: 'Referencia 1 · teléfono', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
-      { name: 'tiempoConoceReferenciaPersonal1', label: 'Referencia 1 · ¿hace cuánto la conoce?', tipo: 'select', cat: 'HACE_CUANTO_CONOCE' },
-      { name: 'ocupacionReferencia1', label: 'Referencia 1 · ¿a qué se dedica?', tipo: 'select', cat: 'OCUPACIONES' },
-      { name: 'departamentoReferenciaPersonal1', label: 'Referencia 1 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaPersonal1' },
-      { name: 'municipioReferenciaPersonal1', label: 'Referencia 1 · municipio', tipo: 'municipio' },
-      { name: 'direccionReferenciaPersonal1', label: 'Referencia 1 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
-
-      { name: 'nombresReferenciaPersonal2', label: 'Referencia 2 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'apellidosReferenciaPersonal2', label: 'Referencia 2 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'telefonoReferencia2', label: 'Referencia 2 · teléfono', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
-      { name: 'tiempoConoceReferenciaPersonal2', label: 'Referencia 2 · ¿hace cuánto la conoce?', tipo: 'select', cat: 'HACE_CUANTO_CONOCE' },
-      { name: 'ocupacionReferencia2', label: 'Referencia 2 · ¿a qué se dedica?', tipo: 'select', cat: 'OCUPACIONES' },
-      { name: 'departamentoReferenciaPersonal2', label: 'Referencia 2 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaPersonal2' },
-      { name: 'municipioReferenciaPersonal2', label: 'Referencia 2 · municipio', tipo: 'municipio' },
-      { name: 'direccionReferenciaPersonal2', label: 'Referencia 2 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
-    ],
-  },
-
-  // ─────────────────────────────────────────────────────────────────────────
-  {
-    clave: 'padres',
-    titulo: 'Datos de sus padres',
-    ayuda: 'Si no los conoce o ya fallecieron, elija "No".',
-    campos: [
-      { name: 'elPadreVive', label: '¿Conoce o vive su papá?', tipo: 'si_no', fijas: SI_NO, req: true, ancho: 'completo' },
-      // RF-040: nombre y apellido en campos propios. Un solo "nombre" se llenaba a medias
-      // —unos escribían solo el nombre de pila, otros el apellido— y luego no había cómo
-      // buscar a esa persona.
-      { name: 'nombresPadre', label: 'Nombres del papá', tipo: 'texto', regla: 'nombre', siCampo: 'elPadreVive', siValor: ['SI'] },
-      { name: 'apellidosPadre', label: 'Apellidos del papá', tipo: 'texto', regla: 'nombre', siCampo: 'elPadreVive', siValor: ['SI'] },
-      { name: 'telefonoPadre', label: 'Teléfono del papá', tipo: 'tel', regla: 'celular', maxlength: 10, siCampo: 'elPadreVive', siValor: ['SI'] },
-      { name: 'ocupacionPadre', label: '¿A qué se dedica?', tipo: 'select', cat: 'OCUPACIONES', siCampo: 'elPadreVive', siValor: ['SI'] },
-      { name: 'departamentoPadre', label: 'Departamento del papá', tipo: 'depto', alimenta: 'municipioPadre', siCampo: 'elPadreVive', siValor: ['SI'] },
-      { name: 'municipioPadre', label: 'Municipio del papá', tipo: 'municipio', siCampo: 'elPadreVive', siValor: ['SI'] },
-      { name: 'barrioPadre', label: 'Barrio o vereda', tipo: 'texto', siCampo: 'elPadreVive', siValor: ['SI'] },
-      { name: 'direccionPadre', label: 'Dirección de residencia del papá', tipo: 'direccion', siCampo: 'elPadreVive', siValor: ['SI'], ancho: 'completo' },
-
-      { name: 'madreVive', label: '¿Conoce o vive su mamá?', tipo: 'si_no', fijas: SI_NO, req: true, ancho: 'completo' },
-      { name: 'nombresMadre', label: 'Nombres de la mamá', tipo: 'texto', regla: 'nombre', siCampo: 'madreVive', siValor: ['SI'] },
-      { name: 'apellidosMadre', label: 'Apellidos de la mamá', tipo: 'texto', regla: 'nombre', siCampo: 'madreVive', siValor: ['SI'] },
-      { name: 'telefonoMadre', label: 'Teléfono de la mamá', tipo: 'tel', regla: 'celular', maxlength: 10, siCampo: 'madreVive', siValor: ['SI'] },
-      { name: 'ocupacionMadre', label: '¿A qué se dedica?', tipo: 'select', cat: 'OCUPACIONES', siCampo: 'madreVive', siValor: ['SI'] },
-      { name: 'departamentoMadre', label: 'Departamento de la mamá', tipo: 'depto', alimenta: 'municipioMadre', siCampo: 'madreVive', siValor: ['SI'] },
-      { name: 'municipioMadre', label: 'Municipio de la mamá', tipo: 'municipio', siCampo: 'madreVive', siValor: ['SI'] },
-      { name: 'barrioMadre', label: 'Barrio o vereda', tipo: 'texto', siCampo: 'madreVive', siValor: ['SI'] },
-      { name: 'direccionMadre', label: 'Dirección de residencia de la mamá', tipo: 'direccion', siCampo: 'madreVive', siValor: ['SI'], ancho: 'completo' },
-    ],
-  },
-
-  // ─────────────────────────────────────────────────────────────────────────
-  {
-    clave: 'ref_familiares',
-    titulo: 'Referencias familiares',
-    ayuda: 'Dos familiares que podamos llamar.',
-    campos: [
-      { name: 'nombresReferenciaFamiliar1', label: 'Familiar 1 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'apellidosReferenciaFamiliar1', label: 'Familiar 1 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'telefonoReferenciaFamiliar1', label: 'Familiar 1 · celular', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
-      { name: 'parentescoReferenciaFamiliar1', label: 'Familiar 1 · parentesco', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
-      { name: 'ocupacionReferenciaFamiliar1', label: 'Familiar 1 · ¿a qué se dedica?', tipo: 'select', cat: 'OCUPACIONES' },
-      { name: 'departamentoReferenciaFamiliar1', label: 'Familiar 1 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaFamiliar1' },
-      { name: 'municipioReferenciaFamiliar1', label: 'Familiar 1 · municipio', tipo: 'municipio' },
-      { name: 'direccionReferenciaFamiliar1', label: 'Familiar 1 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
-
-      { name: 'nombresReferenciaFamiliar2', label: 'Familiar 2 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'apellidosReferenciaFamiliar2', label: 'Familiar 2 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
-      { name: 'telefonoReferenciaFamiliar2', label: 'Familiar 2 · celular', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
-      { name: 'parentescoReferenciaFamiliar2', label: 'Familiar 2 · parentesco', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
-      { name: 'ocupacionReferenciaFamiliar2', label: 'Familiar 2 · ¿a qué se dedica?', tipo: 'select', cat: 'OCUPACIONES' },
-      { name: 'departamentoReferenciaFamiliar2', label: 'Familiar 2 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaFamiliar2' },
-      { name: 'municipioReferenciaFamiliar2', label: 'Familiar 2 · municipio', tipo: 'municipio' },
-      { name: 'direccionReferenciaFamiliar2', label: 'Familiar 2 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
-    ],
-  },
-
-  // ─────────────────────────────────────────────────────────────────────────
-  {
-    clave: 'hogar',
-    titulo: 'Su hogar',
-    ayuda: 'Para conocer su situación en casa.',
-    campos: [
-      { name: 'conQuienViveChecks', label: '¿Con quién vive?', tipo: 'multi', cat: 'CATALOGO_CON_QUIEN_VIVE', req: true, ancho: 'completo' },
-      { name: 'familiaSolo', label: '¿La familia vive de un solo ingreso?', tipo: 'si_no', fijas: SI_NO },
-      { name: 'personas_a_cargo', label: 'Personas a cargo', tipo: 'multi', cat: 'CATALOGO_PERSONAS_ACARGO' },
-      { name: 'tipoVivienda2', label: 'Tenencia de la vivienda', tipo: 'select', cat: 'CATALOGO_TENENCIA' },
-      { name: 'tiposViviendaChecks', label: 'Tipo de vivienda', tipo: 'multi', cat: 'CATALOGO_TIPOS_VIVIENDA' },
-      { name: 'caracteristicasVivienda', label: 'Características de la vivienda', tipo: 'select', cat: 'CATALOGO_CARACTERISTICAS_VIVIENDA' },
-      { name: 'comodidadesChecks', label: 'Servicios con los que cuenta', tipo: 'multi', cat: 'CATALOGO_SERVICIOS' },
-      { name: 'numeroHabitaciones', label: 'Número de habitaciones', tipo: 'numero' },
-      { name: 'personasPorHabitacion', label: 'Personas por habitación', tipo: 'numero' },
-      { name: 'tieneHermanos', label: '¿Tiene hermanos?', tipo: 'si_no', fijas: SI_NO },
-      { name: 'numeroHermanos', label: '¿Cuántos hermanos?', tipo: 'numero', siCampo: 'tieneHermanos', siValor: ['SI'] },
-      { name: 'tieneParientes', label: '¿Tiene parientes trabajando en la empresa?', tipo: 'si_no', fijas: SI_NO },
-      { name: 'nombrePariente', label: '¿Cuál pariente?', tipo: 'texto', siCampo: 'tieneParientes', siValor: ['SI'] },
+      { name: 'cargoEmpresa1', label: 'Labor o cargo que desempeñaba USTED', tipo: 'texto', req: true, siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      // Ficha técnica, req. 17 (2026-10-22): la duración de cada experiencia.
+      { name: 'tiempoTrabajado1', label: '¿Cuánto tiempo trabajó ahí?', tipo: 'texto', maxlength: 50, req: true, siCampo: 'experienciaLaboral', siValor: ['SI'], ayuda: 'Ejemplo: 1 año 6 meses.' },
+      { name: 'fechaRetiro1', label: 'Fecha de retiro', tipo: 'fecha3', req: true, siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo' },
+      { name: 'motivoRetiro1', label: 'Motivo del retiro', tipo: 'select', cat: 'CATALOGO_MOTIVOS_RETIRO', req: true, siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      // Ficha técnica, req. 14 (2026-10-22): la ficha imprime los DOS últimos trabajos. La segunda
+      // cuelga de su propio "sí", que a su vez solo se ve con experiencia: al ocultarse el "sí" se
+      // vacía y arrastra a los de abajo (`refrescarCondicionales` recorre en este orden).
+      { name: 'otraExperiencia', label: '¿Trabajó en otra empresa antes de esa?', tipo: 'si_no', fijas: SI_NO, siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo' },
+      // 20-nov-2026: los mismos cinco datos obligatorios que la primera empresa, si dijo que sí.
+      { name: 'nombreEmpresa2', label: 'Empresa anterior', tipo: 'texto', req: true, siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'cargoEmpresa2', label: 'Labor o cargo que desempeñaba USTED', tipo: 'texto', req: true, siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'tiempoTrabajado2', label: '¿Cuánto tiempo trabajó ahí?', tipo: 'texto', maxlength: 50, req: true, siCampo: 'otraExperiencia', siValor: ['SI'], ayuda: 'Ejemplo: 8 meses.' },
+      { name: 'fechaRetiro2', label: 'Fecha de retiro', tipo: 'fecha3', req: true, siCampo: 'otraExperiencia', siValor: ['SI'], ancho: 'completo' },
+      { name: 'motivoRetiro2', label: 'Motivo del retiro', tipo: 'select', cat: 'CATALOGO_MOTIVOS_RETIRO', req: true, siCampo: 'otraExperiencia', siValor: ['SI'] },
     ],
   },
 
@@ -659,9 +522,13 @@ export const PASOS: PasoDef[] = [
   {
     clave: 'evaluacion',
     titulo: 'Evaluación ocupacional',
-    ayuda: 'Todas son obligatorias. Responda con sus palabras: no hay respuestas malas.',
+    // 20-nov-2026 (pedido del usuario): el aviso «¡Felicitaciones! Ya estás listo para tu entrevista»
+    // y los robots salen DESPUÉS de este paso (el hito volvió a Tallas): la evaluación es lo último
+    // de la primera parte. El envío final también la exige (ms-hr rechaza `formulario_completo` sin ella).
+    ayuda: 'Es lo último antes de su entrevista. Responda con sus palabras: no hay respuestas malas.',
     campos: [
-      { name: 'relacionFamiliar', label: '¿Cómo es su relación familiar?', tipo: 'select', cat: 'RELACION_FAMILIAR', req: true, ancho: 'completo' },
+      // «¿Cómo es su relación familiar?» se pasó a «Estado civil» el 20-nov-2026: es de la
+      // primera fase (antes del hito).
       { name: 'rendimiento', label: '¿Cómo considera su desempeño en el trabajo?', tipo: 'select', cat: 'DESEMPENO', req: true },
       { name: 'porqueRendimiento', label: '¿Por qué se da esa calificación?', tipo: 'texto', req: true },
       { name: 'porqueLofelicitarian', label: '¿Por qué motivos lo han felicitado?', tipo: 'textarea', req: true, ancho: 'completo' },
@@ -682,9 +549,346 @@ export const PASOS: PasoDef[] = [
 
   // ─────────────────────────────────────────────────────────────────────────
   {
+    clave: 'tallas',
+    titulo: 'Tallas de dotación',
+    ayuda: 'Las tallas se muestran según el sexo que registró.',
+    // Hito (20-nov-2026, pedido del usuario): al LLEGAR aquí con todo lo anterior completo
+    // —Evaluación incluida— termina la primera parte: sale «¡FELICITACIONES! YA ESTÁS LISTO PARA TU
+    // ENTREVISTA.» y se encolan los robots de antecedentes (`irA` → `pasosAnterioresCompletos`; quien
+    // llega saltando con la barra de pasos los recibe al completar). Del 17 al 20-nov el hito estuvo
+    // en Evaluación; la cuenta de tesoro.tuapo.co ya no se crea aquí sino al «Enviar».
+    hito: 'cuenta',
+    campos: [
+      { name: 'tallaChaqueta', label: 'Talla de chaqueta', tipo: 'select', cat: '@TALLA_CHAQUETA', req: true },
+      { name: 'tallaPantalon', label: 'Talla de pantalón', tipo: 'select', cat: '@TALLA_PANTALON', req: true },
+      { name: 'tallaCamisa', label: 'Talla de camisa', tipo: 'select', cat: '@TALLA_CAMISA', req: true },
+      // Por sexo, como las prendas (DOTACION_TALLA): TALLAS_CALZADO no tiene 34, 38, 43 ni 45,
+      // y quien calza 38 tenía que elegir otra talla (2026-11-04).
+      { name: 'tallaCalzado', label: 'Talla de calzado', tipo: 'select', cat: '@TALLA_CALZADO', req: true },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // 17-nov-2026 (pedido del usuario): Emergencia y Padres van JUSTO DESPUÉS de Tallas, y la cuenta
+  // (`hito: 'cuenta'` → POST /auth/register) y los robots salen antes, al llegar a Evaluación
+  // ocupacional. Deshace en parte lo del 11-nov, que las había puesto antes para que la cuenta
+  // saliera con el barrio del contacto y de los padres ya respondido: ahora esos datos se piden
+  // después. Un borrador o una ficha guardados con el orden anterior no retoman por número a
+  // ciegas (`pasosDelBorrador`, `pasoParaRetomar`).
+  {
+    clave: 'emergencia',
+    titulo: 'A quién llamamos en una emergencia',
+    ayuda: 'Debe ser otra persona, no usted mismo.',
+    campos: [
+      // RF-033: nombre y apellido separados.
+      { name: 'nombresFamiliarEmergencia', label: 'Nombres del contacto', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'apellidosFamiliarEmergencia', label: 'Apellidos del contacto', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'parentescoFamiliarEmergencia', label: '¿Qué es suyo?', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
+      { name: 'telefonoFamiliarEmergencia', label: 'Teléfono', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
+      { name: 'ocupacionFamiliar_Emergencia', label: '¿A qué se dedica?', tipo: 'select', req: true, cat: 'OCUPACIONES' },
+      // RF-035: ubicación estructurada. RF-034: la etiqueta dice de quién es la dirección.
+      { name: 'departamentoFamiliarEmergencia', label: 'Departamento donde vive el contacto', tipo: 'depto', req: true, alimenta: 'municipioFamiliarEmergencia' },
+      { name: 'municipioFamiliarEmergencia', label: 'Municipio donde vive el contacto', tipo: 'municipio', req: true },
+      // 10-nov-2026: obligatorio, como el resto de barrios de la familia (ficha social, «Barrio/Municipio»).
+      { name: 'barrioFamiliarEmergencia', label: 'Barrio o vereda del contacto', tipo: 'texto', req: true },
+      { name: 'direccionFamiliarEmergencia', label: 'Dirección de RESIDENCIA del contacto', tipo: 'direccion', req: true, ancho: 'completo', ayuda: 'La dirección de su casa, no la del trabajo.' },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'padres',
+    titulo: 'Datos de sus padres',
+    ayuda: 'Si no los conoce o ya fallecieron, elija "No".',
+    campos: [
+      { name: 'elPadreVive', label: '¿Conoce o vive su papá?', tipo: 'si_no', fijas: SI_NO, req: true, ancho: 'completo' },
+      // RF-040: nombre y apellido en campos propios. Un solo "nombre" se llenaba a medias
+      // —unos escribían solo el nombre de pila, otros el apellido— y luego no había cómo
+      // buscar a esa persona.
+      { name: 'nombresPadre', label: 'Nombres del papá', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'elPadreVive', siValor: ['SI'] },
+      { name: 'apellidosPadre', label: 'Apellidos del papá', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'elPadreVive', siValor: ['SI'] },
+      { name: 'telefonoPadre', label: 'Teléfono del papá', tipo: 'tel', req: true, regla: 'celular', maxlength: 10, siCampo: 'elPadreVive', siValor: ['SI'] },
+      { name: 'ocupacionPadre', label: '¿A qué se dedica?', tipo: 'select', req: true, cat: 'OCUPACIONES', siCampo: 'elPadreVive', siValor: ['SI'] },
+      { name: 'departamentoPadre', label: 'Departamento del papá', tipo: 'depto', req: true, alimenta: 'municipioPadre', siCampo: 'elPadreVive', siValor: ['SI'] },
+      { name: 'municipioPadre', label: 'Municipio del papá', tipo: 'municipio', req: true, siCampo: 'elPadreVive', siValor: ['SI'] },
+      // 10-nov-2026: obligatorio cuando conoce o vive el papá (ficha técnica, «Barrio/Municipio»).
+      { name: 'barrioPadre', label: 'Barrio o vereda del papá', tipo: 'texto', req: true, siCampo: 'elPadreVive', siValor: ['SI'] },
+      { name: 'direccionPadre', label: 'Dirección de residencia del papá', tipo: 'direccion', req: true, siCampo: 'elPadreVive', siValor: ['SI'], ancho: 'completo' },
+
+      { name: 'madreVive', label: '¿Conoce o vive su mamá?', tipo: 'si_no', fijas: SI_NO, req: true, ancho: 'completo' },
+      { name: 'nombresMadre', label: 'Nombres de la mamá', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'madreVive', siValor: ['SI'] },
+      { name: 'apellidosMadre', label: 'Apellidos de la mamá', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'madreVive', siValor: ['SI'] },
+      { name: 'telefonoMadre', label: 'Teléfono de la mamá', tipo: 'tel', req: true, regla: 'celular', maxlength: 10, siCampo: 'madreVive', siValor: ['SI'] },
+      { name: 'ocupacionMadre', label: '¿A qué se dedica?', tipo: 'select', req: true, cat: 'OCUPACIONES', siCampo: 'madreVive', siValor: ['SI'] },
+      { name: 'departamentoMadre', label: 'Departamento de la mamá', tipo: 'depto', req: true, alimenta: 'municipioMadre', siCampo: 'madreVive', siValor: ['SI'] },
+      { name: 'municipioMadre', label: 'Municipio de la mamá', tipo: 'municipio', req: true, siCampo: 'madreVive', siValor: ['SI'] },
+      // 10-nov-2026: obligatorio cuando conoce o vive la mamá (ficha técnica, «Barrio/Municipio»).
+      { name: 'barrioMadre', label: 'Barrio o vereda de la mamá', tipo: 'texto', req: true, siCampo: 'madreVive', siValor: ['SI'] },
+      { name: 'direccionMadre', label: 'Dirección de residencia de la mamá', tipo: 'direccion', req: true, siCampo: 'madreVive', siValor: ['SI'], ancho: 'completo' },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'ref_personales',
+    titulo: 'Referencias personales',
+    ayuda: 'Dos personas que lo conozcan y no sean de su familia.',
+    campos: [
+      // RF-040: nombres y apellidos separados también en las referencias.
+      { name: 'nombresReferenciaPersonal1', label: 'Referencia 1 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'apellidosReferenciaPersonal1', label: 'Referencia 1 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'telefonoReferencia1', label: 'Referencia 1 · teléfono', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
+      { name: 'tiempoConoceReferenciaPersonal1', label: 'Referencia 1 · ¿hace cuánto la conoce?', tipo: 'select', req: true, cat: 'HACE_CUANTO_CONOCE' },
+      // Ficha técnica, req. 15: la relación con la referencia (amigo, vecino, compadre…).
+      { name: 'parentescoReferenciaPersonal1', label: 'Referencia 1 · ¿qué relación tiene con usted?', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
+      { name: 'ocupacionReferencia1', label: 'Referencia 1 · ¿a qué se dedica?', tipo: 'select', req: true, cat: 'OCUPACIONES' },
+      { name: 'departamentoReferenciaPersonal1', label: 'Referencia 1 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaPersonal1' },
+      { name: 'municipioReferenciaPersonal1', label: 'Referencia 1 · municipio', tipo: 'municipio' },
+      { name: 'direccionReferenciaPersonal1', label: 'Referencia 1 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
+
+      { name: 'nombresReferenciaPersonal2', label: 'Referencia 2 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'apellidosReferenciaPersonal2', label: 'Referencia 2 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'telefonoReferencia2', label: 'Referencia 2 · teléfono', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
+      { name: 'tiempoConoceReferenciaPersonal2', label: 'Referencia 2 · ¿hace cuánto la conoce?', tipo: 'select', req: true, cat: 'HACE_CUANTO_CONOCE' },
+      // Ficha técnica, req. 15: la relación con la referencia (amigo, vecino, compadre…).
+      { name: 'parentescoReferenciaPersonal2', label: 'Referencia 2 · ¿qué relación tiene con usted?', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
+      { name: 'ocupacionReferencia2', label: 'Referencia 2 · ¿a qué se dedica?', tipo: 'select', req: true, cat: 'OCUPACIONES' },
+      { name: 'departamentoReferenciaPersonal2', label: 'Referencia 2 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaPersonal2' },
+      { name: 'municipioReferenciaPersonal2', label: 'Referencia 2 · municipio', tipo: 'municipio' },
+      { name: 'direccionReferenciaPersonal2', label: 'Referencia 2 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'ref_familiares',
+    titulo: 'Referencias familiares',
+    ayuda: 'Dos familiares que podamos llamar.',
+    campos: [
+      // Todos los datos de los dos familiares son obligatorios (pedido de Selección, 2026-10).
+      // Salvo la dirección de residencia: ninguna dirección de referencia es obligatoria (2026-11-04).
+      // Una ficha precargada con datos viejos incompletos queda marcada en rojo al revisar el paso.
+      { name: 'nombresReferenciaFamiliar1', label: 'Familiar 1 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'apellidosReferenciaFamiliar1', label: 'Familiar 1 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'telefonoReferenciaFamiliar1', label: 'Familiar 1 · celular', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
+      { name: 'parentescoReferenciaFamiliar1', label: 'Familiar 1 · parentesco', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
+      // Ficha técnica, req. 16, y referenciación. Obligatorio desde el 23-nov-2026; con el nombre
+      // puesto se llena solo con «Toda la vida» (tiempoFamiliarPorDefecto).
+      { name: 'tiempoConoceReferenciaFamiliar1', label: 'Familiar 1 · ¿hace cuánto lo conoce?', tipo: 'select', req: true, cat: 'HACE_CUANTO_CONOCE' },
+      { name: 'ocupacionReferenciaFamiliar1', label: 'Familiar 1 · ¿a qué se dedica?', tipo: 'select', cat: 'OCUPACIONES', req: true },
+      { name: 'departamentoReferenciaFamiliar1', label: 'Familiar 1 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaFamiliar1', req: true },
+      { name: 'municipioReferenciaFamiliar1', label: 'Familiar 1 · municipio', tipo: 'municipio', req: true },
+      { name: 'direccionReferenciaFamiliar1', label: 'Familiar 1 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
+
+      { name: 'nombresReferenciaFamiliar2', label: 'Familiar 2 · nombres', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'apellidosReferenciaFamiliar2', label: 'Familiar 2 · apellidos', tipo: 'texto', req: true, regla: 'nombre' },
+      { name: 'telefonoReferenciaFamiliar2', label: 'Familiar 2 · celular', tipo: 'tel', req: true, regla: 'celular', maxlength: 10 },
+      { name: 'parentescoReferenciaFamiliar2', label: 'Familiar 2 · parentesco', tipo: 'select', cat: 'PARENTESCOS_FAMILIARES', req: true },
+      // Ficha técnica, req. 16, y referenciación. Obligatorio desde el 23-nov-2026; con el nombre
+      // puesto se llena solo con «Toda la vida» (tiempoFamiliarPorDefecto).
+      { name: 'tiempoConoceReferenciaFamiliar2', label: 'Familiar 2 · ¿hace cuánto lo conoce?', tipo: 'select', req: true, cat: 'HACE_CUANTO_CONOCE' },
+      { name: 'ocupacionReferenciaFamiliar2', label: 'Familiar 2 · ¿a qué se dedica?', tipo: 'select', cat: 'OCUPACIONES', req: true },
+      { name: 'departamentoReferenciaFamiliar2', label: 'Familiar 2 · departamento', tipo: 'depto', alimenta: 'municipioReferenciaFamiliar2', req: true },
+      { name: 'municipioReferenciaFamiliar2', label: 'Familiar 2 · municipio', tipo: 'municipio', req: true },
+      { name: 'direccionReferenciaFamiliar2', label: 'Familiar 2 · dirección de residencia', tipo: 'direccion', ancho: 'completo' },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'hogar',
+    titulo: 'Su hogar',
+    ayuda: 'Para conocer su situación en casa.',
+    campos: [
+      // «¿Con quién vive?» se pasó a «Estado civil» el 20-nov-2026: es de la primera fase.
+      { name: 'familiaSolo', label: '¿La familia vive de un solo ingreso?', tipo: 'si_no', req: true, fijas: SI_NO },
+      { name: 'personas_a_cargo', label: 'Personas a cargo', tipo: 'multi', cat: 'CATALOGO_PERSONAS_ACARGO' },
+      { name: 'tipoVivienda2', label: 'Tenencia de la vivienda', tipo: 'select', req: true, cat: 'CATALOGO_TENENCIA' },
+      { name: 'tiposViviendaChecks', label: 'Tipo de vivienda', tipo: 'multi', req: true, cat: 'CATALOGO_TIPOS_VIVIENDA' },
+      { name: 'caracteristicasVivienda', label: 'Características de la vivienda', tipo: 'select', req: true, cat: 'CATALOGO_CARACTERISTICAS_VIVIENDA' },
+      { name: 'comodidadesChecks', label: 'Servicios con los que cuenta', tipo: 'multi', req: true, cat: 'CATALOGO_SERVICIOS' },
+      { name: 'numeroHabitaciones', label: 'Número de habitaciones', tipo: 'numero', req: true },
+      { name: 'personasPorHabitacion', label: 'Personas por habitación', tipo: 'numero', req: true },
+      { name: 'tieneHermanos', label: '¿Tiene hermanos?', tipo: 'si_no', fijas: SI_NO },
+      { name: 'numeroHermanos', label: '¿Cuántos hermanos?', tipo: 'numero', siCampo: 'tieneHermanos', siValor: ['SI'] },
+      { name: 'tieneParientes', label: '¿Tiene parientes trabajando en la empresa?', tipo: 'si_no', fijas: SI_NO },
+      { name: 'nombrePariente', label: '¿Cuál pariente?', tipo: 'texto', siCampo: 'tieneParientes', siValor: ['SI'] },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // SEGUNDA PARTE (20-nov-2026, pedido del usuario). Lo que el requerimiento de Selección no pide
+  // para pasar a entrevista se pregunta aquí, en secciones propias, DESPUÉS del aviso
+  // «¡Felicitaciones!» y coherente con lo ya respondido: la pareja solo si vive en pareja, un
+  // bloque por cada hijo que dijo tener, la residencia anterior solo si no vive ahí de toda la vida.
+  // `saltarSiVacio`: la sección no aparece si con esas respuestas no tiene nada que preguntar.
+  // Van después de «Su hogar» para no mover los pasos 1-20: ms-hr (EstadoFormularioService)
+  // evalúa foto (4), identidad (7) e hijos (11) por posición. Mismos `name`: el payload no cambia.
+  {
+    clave: 'pareja_detalle',
+    titulo: 'Datos de su pareja',
+    ayuda: 'Cuéntenos de la persona con quien vive en pareja.',
+    saltarSiVacio: true,
+    campos: [
+      { name: 'viveConyuge', label: '¿Vive con su pareja?', tipo: 'si_no', req: true, fijas: SI_NO, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'nombresConyuge', label: 'Nombres de la pareja', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'apellidosConyuge', label: 'Apellidos de la pareja', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'documentoIdentidadConyuge', label: 'Documento de la pareja', tipo: 'tel', req: true, maxlength: 15, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'telefonoConyuge', label: 'Teléfono de la pareja', tipo: 'tel', req: true, regla: 'celular', maxlength: 10, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'ocupacionConyuge', label: '¿A qué se dedica?', tipo: 'select', req: true, cat: 'OCUPACIONES', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'departamentoConyuge', label: 'Departamento de la pareja', tipo: 'depto', req: true, alimenta: 'municipioConyuge', siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'municipioConyuge', label: 'Municipio de la pareja', tipo: 'municipio', req: true, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'barrioConyuge', label: 'Barrio o vereda de la pareja', tipo: 'texto', req: true, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'] },
+      { name: 'direccionConyuge', label: 'Dirección de residencia de la pareja', tipo: 'direccion', req: true, siCampo: 'estadoCivil', siValor: ['CASADO', 'UNION_LIBRE', 'CA', 'UL'], ancho: 'completo' },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'hijos_detalle',
+    titulo: 'Datos de sus hijos',
+    ayuda: 'Complete los datos de cada uno de los hijos que nos contó.',
+    especial: 'hijosDetalle',
+    campos: [
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'residencia_anterior',
+    titulo: 'Dónde vivía antes',
+    ayuda: 'Como no ha vivido siempre en la zona, cuéntenos dónde vivía antes.',
+    saltarSiVacio: true,
+    campos: [
+      {
+        name: 'departamentoAnterior', label: 'Departamento donde vivía antes', tipo: 'depto',
+        alimenta: 'municipioAnterior', siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA, req: true,
+      },
+      {
+        name: 'municipioAnterior', label: 'Municipio donde vivía antes', tipo: 'municipio',
+        siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA, req: true,
+      },
+      {
+        name: 'barrioAnterior', label: 'Barrio o vereda donde vivía antes', tipo: 'texto',
+        siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA, req: true,
+      },
+      {
+        name: 'direccionAnterior', label: 'Dirección donde vivía antes', tipo: 'direccion', ancho: 'completo',
+        siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA, req: true,
+      },
+      {
+        name: 'razonCambioResidencia', label: '¿Por qué se cambió?', tipo: 'texto',
+        siCampo: 'tiempoResidenciaZona', siNoValor: VIVE_DE_TODA_LA_VIDA,
+      },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'estudios_detalle',
+    titulo: 'Detalle de sus estudios',
+    ayuda: 'Cuéntenos un poco más de sus estudios.',
+    saltarSiVacio: true,
+    campos: [
+      {
+        name: 'nivelEducacionSuperior', label: 'Nivel de educación superior', tipo: 'select',
+        fijas: NIVELES_SUPERIORES, req: true, siCampo: 'escolaridad', siValor: ['OTROS'],
+      },
+      {
+        name: 'queEstudiaActualmente', label: '¿Qué está estudiando?', tipo: 'texto', req: true,
+        siCampo: 'estudiaActualmente', siValor: ['SI'],
+        ayuda: 'Ejemplo: Técnico en producción agrícola, o el grado que está cursando.',
+      },
+      {
+        name: 'institucionActual', label: '¿En qué colegio o institución?', tipo: 'texto', req: true,
+        siCampo: 'estudiaActualmente', siValor: ['SI'],
+      },
+      {
+        name: 'anoFinalizacionPrevisto', label: '¿En qué año termina?', tipo: 'select',
+        cat: '@ANIOS_ADELANTE', siCampo: 'estudiaActualmente', siValor: ['SI'],
+      },
+      {
+        name: 'tituloObtenido', label: 'Título obtenido', tipo: 'texto',
+        siCampo: 'estudiaActualmente', siValor: ['NO'],
+        ayuda: 'Ejemplo: Bachiller académico. Si no terminó ningún estudio, déjelo vacío.',
+      },
+      {
+        name: 'nombreInstitucion', label: 'Nombre del colegio o institución', tipo: 'texto',
+        siCampo: 'estudiaActualmente', siValor: ['NO'],
+      },
+      {
+        name: 'anoFinalizacion', label: 'Año en que terminó', tipo: 'select', cat: '@ANIOS',
+        siCampo: 'estudiaActualmente', siValor: ['NO'],
+      },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'experiencia_detalle',
+    titulo: 'Detalle de su experiencia',
+    ayuda: 'Datos de contacto de las empresas donde trabajó y lo que sabe hacer.',
+    saltarSiVacio: true,
+    campos: [
+      { name: 'telefonosEmpresa1', label: 'Última empresa · teléfono', tipo: 'tel', req: true, regla: 'empresa', maxlength: 10, siCampo: 'experienciaLaboral', siValor: ['SI'], ayuda: 'Fijo: empieza por 60. Celular: empieza por 3.' },
+      { name: 'departamentoEmpresa1', label: 'Última empresa · departamento', tipo: 'depto', alimenta: 'municipioEmpresa1', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'municipioEmpresa1', label: 'Última empresa · municipio', tipo: 'municipio', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'barrioEmpresa1', label: 'Última empresa · barrio o vereda', tipo: 'texto', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'direccionEmpresa1', label: 'Última empresa · dirección', tipo: 'direccion', req: true, siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo' },
+      { name: 'nombreJefe1', label: 'Última empresa · nombres del jefe inmediato', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'apellidoJefe1', label: 'Última empresa · apellidos del jefe inmediato', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'cargoJefe1', label: 'Última empresa · cargo del jefe', tipo: 'texto', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'telefonoJefe1', label: 'Última empresa · teléfono del jefe', tipo: 'tel', regla: 'empresa', maxlength: 10, siCampo: 'experienciaLaboral', siValor: ['SI'], ayuda: 'El número donde podamos hablar con él, no el de la empresa.' },
+      { name: 'telefonosEmpresa2', label: 'Empresa anterior · teléfono', tipo: 'tel', req: true, regla: 'empresa', maxlength: 10, siCampo: 'otraExperiencia', siValor: ['SI'], ayuda: 'Fijo: empieza por 60. Celular: empieza por 3.' },
+      { name: 'departamentoEmpresa2', label: 'Empresa anterior · departamento', tipo: 'depto', alimenta: 'municipioEmpresa2', siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'municipioEmpresa2', label: 'Empresa anterior · municipio', tipo: 'municipio', siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'barrioEmpresa2', label: 'Empresa anterior · barrio o vereda', tipo: 'texto', siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'direccionEmpresa2', label: 'Empresa anterior · dirección', tipo: 'direccion', req: true, siCampo: 'otraExperiencia', siValor: ['SI'], ancho: 'completo' },
+      { name: 'nombreJefe2', label: 'Empresa anterior · nombres del jefe inmediato', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'apellidoJefe2', label: 'Empresa anterior · apellidos del jefe inmediato', tipo: 'texto', req: true, regla: 'nombre', siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'cargoJefe2', label: 'Empresa anterior · cargo del jefe', tipo: 'texto', siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'telefonoJefe2', label: 'Empresa anterior · teléfono del jefe', tipo: 'tel', regla: 'empresa', maxlength: 10, siCampo: 'otraExperiencia', siValor: ['SI'] },
+      { name: 'areaExperiencia', label: '¿En qué área tiene experiencia?', tipo: 'multi', cat: 'AREAS_EXPERIENCIA', siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo', req: true },
+      { name: 'laboresCultivo', label: 'Labores de cultivo que sabe hacer', tipo: 'multi', cat: 'LABORES_CULTIVO', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'laboresPoscosecha', label: 'Labores de poscosecha que sabe hacer', tipo: 'multi', cat: 'LABORES_POSCOSECHA', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'laboresMantenimiento', label: 'Labores de mantenimiento que sabe hacer', tipo: 'multi', cat: 'LABORES_MANTENIMIENTO', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'laboresSupervision', label: 'Labores de supervisión que sabe hacer', tipo: 'multi', cat: 'LABORES_SUPERVISION', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'tiempoExperiencia', label: 'Tiempo total de experiencia', tipo: 'select', cat: 'TIEMPO_EXPERIENCIA', siCampo: 'experienciaLaboral', siValor: ['SI'] },
+      { name: 'empresas_laborado', label: 'Otras empresas de flores donde trabajó', tipo: 'texto', req: true, siCampo: 'experienciaLaboral', siValor: ['SI'], ancho: 'completo', ayuda: 'Sepárelas con comas.' },
+      { name: 'estaTrabajando', label: '¿Está trabajando actualmente?', tipo: 'si_no', fijas: SI_NO, ancho: 'completo' },
+      { name: 'empresaActual', label: 'Empresa actual', tipo: 'texto', siCampo: 'estaTrabajando', siValor: ['SI'] },
+      { name: 'tipoTrabajo', label: '¿Empleado o independiente?', tipo: 'select', cat: 'TIPO_TRABAJO', siCampo: 'estaTrabajando', siValor: ['SI'] },
+      { name: 'tipoContrato', label: 'Tipo de contrato', tipo: 'select', cat: 'TIPOS_CONTRATOS', siCampo: 'estaTrabajando', siValor: ['SI'] },
+      { name: 'trabajoAntes', label: '¿Trabajó antes con nosotros?', tipo: 'si_no', fijas: SI_NO },
+      { name: 'solicitoAntes', label: '¿Solicitó empleo antes con nosotros?', tipo: 'si_no', fijas: SI_NO },
+      { name: 'tieneVehiculo', label: '¿Tiene vehículo?', tipo: 'si_no', fijas: SI_NO },
+      { name: 'licenciaConduccion', label: 'Licencia de conducción N°', tipo: 'texto', siCampo: 'tieneVehiculo', siValor: ['SI'] },
+      { name: 'categoriaLicencia', label: 'Categoría de la licencia', tipo: 'texto', siCampo: 'tieneVehiculo', siValor: ['SI'] },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
+    clave: 'otros_datos',
+    titulo: 'Otros datos suyos',
+    ayuda: 'Unas últimas preguntas sobre usted.',
+    campos: [
+      { name: 'lateralidad', label: '¿Es diestro o zurdo?', tipo: 'select', cat: 'DOMINANCIA_MANUAL', req: true },
+      {
+        name: 'planDatos', label: '¿Tiene plan de datos en el celular?', tipo: 'si_no', req: true, fijas: SI_NO,
+        ancho: 'completo',
+        ayuda: 'Nos dice si podemos mandarle la citación por WhatsApp o si toca llamarlo.',
+      },
+      { name: 'zonasConocidas', label: '¿Qué zonas del país conoce?', tipo: 'texto' },
+      { name: 'preferenciaResidencia', label: '¿Dónde le gustaría vivir?', tipo: 'texto' },
+    ],
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────
+  {
     clave: 'documentos',
-    titulo: 'Su foto y su hoja de vida',
-    ayuda: 'Con buena luz y sin reflejos. Puede tomarla con la cámara o subir un archivo.',
+    titulo: 'Su hoja de vida',
+    ayuda: 'Es opcional. Si la tiene, súbala o tómele una foto con buena luz.',
     especial: 'documentos',
     campos: [],
   },
@@ -709,31 +913,36 @@ export const PASOS: PasoDef[] = [
  * número. RF-047: la ocupación se filtra por la edad que sale de la fecha de nacimiento.
  */
 export const CAMPOS_HIJO: CampoDef[] = [
-  { name: 'nombresHijo', label: 'Nombres', tipo: 'texto', req: true, regla: 'nombre' },
-  { name: 'apellidosHijo', label: 'Apellidos', tipo: 'texto', req: true, regla: 'nombre' },
-  { name: 'sexoHijo', label: 'Sexo', tipo: 'select', cat: 'SEXO', req: true },
+  { name: 'nombresHijo', fase: 2, label: 'Nombres', tipo: 'texto', req: true, regla: 'nombre' },
+  { name: 'apellidosHijo', fase: 2, label: 'Apellidos', tipo: 'texto', req: true, regla: 'nombre' },
+  { name: 'sexoHijo', fase: 2, label: 'Sexo', tipo: 'select', cat: 'SEXO', req: true },
   { name: 'fechaNacimientoHijo', label: 'Fecha de nacimiento', tipo: 'fecha3', req: true, ancho: 'completo' },
-  { name: 'tipoDocHijo', label: 'Tipo de documento', tipo: 'select', cat: 'TIPOS_DOC_DEPENDIENTE' },
-  { name: 'docIdentidadHijo', label: 'Número de documento', tipo: 'tel', maxlength: 15 },
-  { name: 'ocupacionHijo', label: '¿Estudia o trabaja?', tipo: 'select', cat: '@OCUPACION_HIJO', req: true },
+  { name: 'tipoDocHijo', fase: 2, label: 'Tipo de documento', tipo: 'select', req: true, cat: 'TIPOS_DOC_DEPENDIENTE' },
+  { name: 'docIdentidadHijo', fase: 2, label: 'Número de documento', tipo: 'tel', req: true, maxlength: 15 },
+  { name: 'ocupacionHijo', fase: 2, label: '¿Estudia o trabaja?', tipo: 'select', cat: '@OCUPACION_HIJO', req: true },
   // Solo obligatorio si el hijo estudia — la regla vive en el componente.
-  { name: 'cursoHijo', label: 'Curso', tipo: 'texto' },
-  // Detalle del dependiente. Ninguno es obligatorio: se pregunta por lo que hay, no se
-  // obliga a declarar lo que quizá no existe (un padre desconocido, una custodia sin
-  // sentencia). Los que cuelgan de un "Sí" solo aparecen cuando ese "Sí" está puesto.
-  { name: 'viveConHijo', label: '¿Vive con usted?', tipo: 'select', fijas: SI_NO },
-  { name: 'discapacidadHijo', label: '¿Tiene alguna discapacidad?', tipo: 'select', fijas: SI_NO },
+  { name: 'cursoHijo', fase: 2, label: 'Curso', tipo: 'texto' },
+  // Ficha técnica, req. 13 (ms-hr V76).
+  { name: 'nivelEducativoHijo', fase: 2, label: 'Nivel educativo', tipo: 'select', req: true, fijas: NIVELES_EDUCATIVOS_HIJO },
+  { name: 'estudiaFundacionHijo', fase: 2, label: '¿Estudia en la Fundación Fernando Borrero Caicedo?', tipo: 'select', req: true, fijas: SI_NO },
+  // Detalle del dependiente. Desde el 23-nov-2026 es obligatorio todo lo que llena la ficha
+  // técnica o la ficha social (pedido del usuario: «todo dato que se requiera en algún documento
+  // debe ser obligatorio»), incluido el otro padre o madre; la custodia trae «No aplica» para
+  // quien no tiene sentencia.
+  // Los que cuelgan de un "Sí" solo aparecen cuando ese "Sí" está puesto.
+  { name: 'viveConHijo', fase: 2, label: '¿Vive con usted?', tipo: 'select', req: true, fijas: SI_NO },
+  { name: 'discapacidadHijo', fase: 2, label: '¿Tiene alguna discapacidad?', tipo: 'select', req: true, fijas: SI_NO },
   {
-    name: 'cualDiscapacidadHijo', label: '¿Cuál discapacidad?', tipo: 'texto',
+    name: 'cualDiscapacidadHijo', fase: 2, label: '¿Cuál discapacidad?', tipo: 'texto',
     siCampo: 'discapacidadHijo', siValor: ['SI'], ancho: 'completo',
   },
-  { name: 'hijastroHijo', label: '¿Es hijastro(a)?', tipo: 'select', fijas: SI_NO },
-  { name: 'custodiaHijo', label: '¿Quién tiene la custodia?', tipo: 'select', cat: 'CUSTODIA_HIJO' },
-  { name: 'otroPadreNombre', label: 'Nombre del otro padre o madre', tipo: 'texto', regla: 'nombre', ancho: 'completo' },
-  { name: 'otroPadreDocumento', label: 'Documento del otro padre o madre', tipo: 'tel', maxlength: 15 },
+  { name: 'hijastroHijo', fase: 2, label: '¿Es hijastro(a)?', tipo: 'select', req: true, fijas: SI_NO },
+  { name: 'custodiaHijo', fase: 2, label: '¿Quién tiene la custodia?', tipo: 'select', req: true, cat: 'CUSTODIA_HIJO' },
+  { name: 'otroPadreNombre', fase: 2, label: 'Nombre del otro padre o madre', tipo: 'texto', req: true, regla: 'nombre', ancho: 'completo' },
+  { name: 'otroPadreDocumento', fase: 2, label: 'Documento del otro padre o madre', tipo: 'tel', req: true, maxlength: 15 },
   {
-    name: 'otroPadreEnCompania', label: '¿El otro padre o madre trabaja en la compañía?',
-    tipo: 'select', fijas: SI_NO,
+    name: 'otroPadreEnCompania', fase: 2, label: '¿El otro padre o madre trabaja en la compañía?',
+    tipo: 'select', req: true, fijas: SI_NO,
   },
 ];
 
@@ -745,8 +954,9 @@ export const CAMPOS_HIJO: CampoDef[] = [
  *  - 'documento' → rectángulo con la proporción real de la cédula colombiana
  *                  (85,6 × 54 mm ≈ 1,585), para que la foto salga encuadrada sola.
  *
- * `grupo` decide EN QUÉ PASO se pide (RF-020): la cédula en el paso 3, bloqueando; la foto
- * de perfil y la hoja de vida al cierre.
+ * `grupo` decide EN QUÉ PASO se pide: la foto de perfil justo después del número de
+ * documento ('foto'); la cédula en su propio paso, bloqueando (RF-020, 'identidad'); la
+ * hoja de vida al cierre ('final').
  *
  * Todas admiten las dos vías: tomar la foto o subir un archivo que ya se tenga.
  */
@@ -756,7 +966,7 @@ export interface CapturaDef {
   ayuda: string;
   guia: 'rostro' | 'documento';
   camara: 'user' | 'environment';
-  grupo: 'identidad' | 'final';
+  grupo: 'foto' | 'identidad' | 'final';
   /** typeName en gestión documental. La foto de perfil va por biometría, no lleva tipo. */
   tipoDoc?: string;
   req: boolean;
@@ -769,23 +979,26 @@ export interface CapturaDef {
   ejemplos?: boolean;
 }
 
+// 2026-11-04: ninguna captura es obligatoria (pedido del usuario). Se piden en su paso y se
+// guardan apenas se toman, pero quien no las tenga a mano avanza y envía igual; al volver a
+// entrar con su código, las que ya subió aparecen como guardadas.
 export const CAPTURAS: CapturaDef[] = [
   {
     clave: 'cedula_frente', titulo: 'Documento — cara 1 (frente)', icono: '🪪',
-    ayuda: 'El lado de la foto y el número. Encaje el documento en el recuadro.',
+    ayuda: 'El lado de la foto y el número. Póngalo sobre una mesa, con buena luz, y que llene el recuadro.',
     guia: 'documento', camara: 'environment', grupo: 'identidad',
-    tipoDoc: 'DOCUMENTO_IDENTIDAD_FRENTE', req: true, verificarCedula: true, soloImagen: true,
+    tipoDoc: 'DOCUMENTO_IDENTIDAD_FRENTE', req: false, verificarCedula: true, soloImagen: true,
   },
   {
     clave: 'cedula_reverso', titulo: 'Documento — cara 2 (respaldo)', icono: '🪪',
-    ayuda: 'El lado de las huellas y la fecha de expedición.',
+    ayuda: 'El lado de las huellas y la fecha de expedición. Igual: sobre una mesa, que llene el recuadro.',
     guia: 'documento', camara: 'environment', grupo: 'identidad',
-    tipoDoc: 'DOCUMENTO_IDENTIDAD_REVERSO', req: true, verificarCedula: true, soloImagen: true,
+    tipoDoc: 'DOCUMENTO_IDENTIDAD_REVERSO', req: false, verificarCedula: true, soloImagen: true,
   },
   {
     clave: 'foto', titulo: 'Foto de perfil', icono: '🙂',
-    ayuda: 'De frente, sin gorra ni gafas oscuras. Encaje su cara en el óvalo.',
-    guia: 'rostro', camara: 'user', grupo: 'final', req: true, soloImagen: true, ejemplos: true,
+    ayuda: 'Aléjese hasta que TODA su cabeza quepa en el óvalo y se vean los hombros. De frente, sin gorra ni gafas oscuras.',
+    guia: 'rostro', camara: 'user', grupo: 'foto', req: false, soloImagen: true, ejemplos: true,
   },
   {
     clave: 'hoja_vida', titulo: 'Hoja de vida (opcional)', icono: '📄',
