@@ -38,9 +38,16 @@ export class FullScreenSignatureComponent implements OnInit, AfterViewInit, OnDe
 
     ngAfterViewInit(): void {
         // Inicializar SignaturePad
+        // Trazo parejo (oficina APOYO, 2026-11-10: firmas muy negras y gruesas): SignaturePad
+        // engruesa la línea cuando el dedo va despacio, y con 1.5-3.5 px los arranques, finales y
+        // curvas salían 2,3 veces más gruesos que el resto. 1.6-2.2 px CSS deja una variación de
+        // bolígrafo (1,4x) con ~1,9 px de media, la línea de la firma de TesoroApp (2,2 px). Es lo
+        // que se ve en pantalla: el PNG que se guarda se redibuja con grosor fijo (exportarFirma).
+        // Tinta azul-negra, la misma de la firma electrónica (ms-templates).
         this.pad = new SignaturePad(this.sigCanvas.nativeElement, {
-            minWidth: 1.5,
-            maxWidth: 3.5,
+            minWidth: 1.6,
+            maxWidth: 2.2,
+            penColor: '#1b2233',
             throttle: 16,
             backgroundColor: 'rgba(255, 255, 255, 1)'
         });
@@ -128,71 +135,66 @@ export class FullScreenSignatureComponent implements OnInit, AfterViewInit, OnDe
     onSave(): void {
         if (this.pad.isEmpty()) return;
         
-        const canvas = this.sigCanvas.nativeElement;
-        const dataUrl = this.cropSignatureCanvas(canvas);
+        const dataUrl = this.exportarFirma();
         
         this.save.emit(dataUrl);
         this.pad.clear(); // Limpiar después de guardar por seguridad
     }
 
     /**
-     * Algoritmo de Auto-Crop Inteligente:
-     * Busca los píxeles reales dibujados escaneando el lienzo completo y recorta el bloque, 
-     * eliminando eficientemente todo el "espacio en blanco" inútil de la pantalla completa, 
-     * dejando un elegante padding de 10px.
+     * PNG de la firma (fondo blanco, recortada al trazo con margen) redibujado desde los PUNTOS del
+     * trazo con un grosor FIJO, como la firma electrónica de ms-templates (FirmaPaginas, exportar):
+     * los puntos se escalan para caber en 870x270 px y se trazan con 6 px, y se recorta a la tinta con
+     * 12 px de margen. Así, puesta en un hueco de firma (3:1, "contain"), la línea sale igual que en la
+     * firma electrónica: 1 pt en un hueco de 150x50 pt.
+     *
+     * Antes se recortaba el lienzo tal cual: una firma chica quedaba en una imagen chica que el
+     * documento agrandaba hasta llenar el hueco, y la línea salía 3 a 5 veces más gruesa (oficina
+     * APOYO, 2026-11-10: firmas muy negras y gruesas).
      */
-    private cropSignatureCanvas(canvas: HTMLCanvasElement): string {
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return canvas.toDataURL('image/png');
-
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const data = imgData.data;
-
-        let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
-        let hasPixels = false;
-
-        // SignaturePad bg es white rgba(255,255,255,1). Buscamos trazos que sean oscuros.
-        for (let y = 0; y < canvas.height; y++) {
-            for (let x = 0; x < canvas.width; x++) {
-                const idx = (y * canvas.width + x) * 4;
-                const r = data[idx];
-                const g = data[idx + 1];
-                const b = data[idx + 2];
-                const a = data[idx + 3];
-
-                if (a > 0 && (r < 250 || g < 250 || b < 250)) {
-                    hasPixels = true;
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
+    private exportarFirma(): string {
+        const GROSOR = 6, MARGEN = 12, MAX_ESCALA = 12;
+        const grupos = this.pad.toData();
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const g of grupos) {
+            for (const p of g.points) {
+                if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x;
+                if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
             }
         }
+        const lienzo = this.sigCanvas.nativeElement;
+        if (!isFinite(x0)) return lienzo.toDataURL('image/png');
 
-        if (!hasPixels) return canvas.toDataURL('image/png');
-
-        const PADDING = 15;
-        minX = Math.max(0, minX - PADDING);
-        minY = Math.max(0, minY - PADDING);
-        maxX = Math.min(canvas.width, maxX + PADDING);
-        maxY = Math.min(canvas.height, maxY + PADDING);
-
-        const width = maxX - minX;
-        const height = maxY - minY;
-
-        const croppedCanvas = document.createElement('canvas');
-        croppedCanvas.width = width;
-        croppedCanvas.height = height;
-        const croppedCtx = croppedCanvas.getContext('2d');
-        
-        if (croppedCtx) {
-            croppedCtx.fillStyle = 'rgba(255, 255, 255, 1)';
-            croppedCtx.fillRect(0, 0, width, height);
-            croppedCtx.drawImage(canvas, minX, minY, width, height, 0, 0, width, height);
+        // La curva no sale de la caja de sus puntos; la punta redonda suma GROSOR / 2 por lado.
+        const bw = x1 - x0, bh = y1 - y0;
+        const k = Math.min(MAX_ESCALA, bw > 0 ? (900 - 2 * MARGEN - GROSOR) / bw : MAX_ESCALA,
+            bh > 0 ? (300 - 2 * MARGEN - GROSOR) / bh : MAX_ESCALA);
+        const borde = MARGEN + GROSOR / 2;
+        const out = document.createElement('canvas');
+        out.width = Math.ceil(bw * k + 2 * borde);
+        out.height = Math.ceil(bh * k + 2 * borde);
+        const ctx = out.getContext('2d');
+        if (!ctx) return lienzo.toDataURL('image/png');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, out.width, out.height);
+        ctx.lineWidth = GROSOR;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#1b2233';
+        for (const g of grupos) {
+            const t = g.points.map(p => ({ x: (p.x - x0) * k + borde, y: (p.y - y0) * k + borde }));
+            if (!t.length) continue;
+            // Suavizado por los puntos medios, el mismo de la firma electrónica.
+            ctx.beginPath();
+            ctx.moveTo(t[0].x, t[0].y);
+            if (t.length === 1) ctx.lineTo(t[0].x + 0.1, t[0].y);
+            for (let i = 1; i < t.length - 1; i++) {
+                ctx.quadraticCurveTo(t[i].x, t[i].y, (t[i].x + t[i + 1].x) / 2, (t[i].y + t[i + 1].y) / 2);
+            }
+            if (t.length > 1) ctx.lineTo(t[t.length - 1].x, t[t.length - 1].y);
+            ctx.stroke();
         }
-
-        return croppedCanvas.toDataURL('image/png');
+        return out.toDataURL('image/png');
     }
 
     onCancel(): void {

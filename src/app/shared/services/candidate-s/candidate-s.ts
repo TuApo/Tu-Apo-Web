@@ -129,9 +129,14 @@ export class CandidateS {
    * idempotente por documento y con todas las secciones del formulario. Espera el payload
    * ANIDADO (contacto / residencia / info_cc / vivienda / formaciones / entrevistas /
    * experiencia_resumen), que arma `aPayloadUpsert` en el pre-registro.
+   *
+   * `tokenAcceso` (el del código de «¿Ya se registró antes?») va FUERA de `toUpperDeep`: es un
+   * UUID y en mayúsculas dejaría de ser el mismo. ms-hr lo exige para cambiar un correo ya
+   * confirmado (409 `CORREO_CONFIRMADO` sin él) y lo quita del cuerpo antes del controlador.
    */
-  crearActualizarCandidato(data: any): Observable<any> {
+  crearActualizarCandidato(data: any, tokenAcceso?: string | null): Observable<any> {
     const payload = this.toUpperDeep(data);
+    if (tokenAcceso) payload.token_acceso = tokenAcceso;
     return this.http.post<any>(
       `${this.apiUrl}/gestion_contratacion/candidatos/by-document-upsert/`,
       payload

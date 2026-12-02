@@ -132,3 +132,19 @@ button {
   font-size: 14px;
   color: #ada5b4;
 }
+
+/* 2026-11-08: pasos «código» y «clave» del login con la clave inicial. */
+.paso-texto {
+  margin: 0 0 12px;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.paso-error {
+  margin: -8px 0 8px;
+  color: #b3261e;
+  font-size: 13px;
+}
+.paso-enlace {
+  margin-top: 4px;
+}

@@ -363,7 +363,9 @@ export class FormOccupationalHealthAndSafetyTest implements OnInit {
 
       await new Promise<void>((resolve, reject) => {
         this.documentS
-          .guardarDocumento(nombreArchivo, cedula, FormOccupationalHealthAndSafetyTest.TIPO_DOCUMENTO, archivo)
+          // ADR-010: con el tipo de la persona el PDF queda en su expediente (tipo, número).
+          .guardarDocumento(nombreArchivo, cedula, FormOccupationalHealthAndSafetyTest.TIPO_DOCUMENTO, archivo, undefined,
+            this.form.get('tipoDoc')?.value)
           .subscribe({ next: () => resolve(), error: (e) => reject(e) });
       });
 

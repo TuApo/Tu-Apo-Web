@@ -22,6 +22,8 @@ import { SharedModule } from '../../../../../../shared/shared-module';
 // Use same services as firma
 import { CandidatoNewS } from '../../../../../../shared/services/candidato-new/candidato-new-s';
 import { ParametrizacionS } from '../../services/parametrizacion/parametrizacion-s';
+import { FotoAceptada, RevisionFoto } from '../../../../../../shared/components/revision-foto/revision-foto';
+import { FotoCarnetService } from '../../../../../../shared/services/foto-carnet/foto-carnet.service';
 
 interface CandidateData {
   primer_nombre?: string;
@@ -39,7 +41,7 @@ interface CandidateData {
   changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-foto',
   standalone: true,
-  imports: [SharedModule, ReactiveFormsModule],
+  imports: [SharedModule, ReactiveFormsModule, RevisionFoto],
   templateUrl: './foto.html',
   styleUrls: ['./foto.css'],
 } )
@@ -56,6 +58,9 @@ export class Foto implements OnInit, OnDestroy {
   mediaStream: MediaStream | null = null;
   capturedPhotoBase64: string | null = null;
   cameraError: string | null = null;
+
+  /** Fotograma en revisión (recorte a la cara, fondo blanco e IA); null = sin revisión. */
+  enRevision: HTMLCanvasElement | null = null;
 
   // Catálogo de tipos de documento (mismo que usa el formulario de contratación).
   tiposDoc: { codigo: string; descripcion: string }[] = [
@@ -85,7 +90,8 @@ export class Foto implements OnInit, OnDestroy {
     private route: ActivatedRoute,
     private titleService: Title,
     private metaService: Meta,
-    private cdr: ChangeDetectorRef
+    private cdr: ChangeDetectorRef,
+    private fotoCarnet: FotoCarnetService,
   ) {
     this.form = this.fb.group({
       // La búsqueda va por `prefill-by-document`, la vía anónima: exige tipo de
@@ -270,7 +276,9 @@ export class Foto implements OnInit, OnDestroy {
   async startCamera(): Promise<void> {
     this.cameraError = null;
     this.capturedPhotoBase64 = null;
-    
+    // Los modelos del recorte y del fondo blanco bajan mientras la persona se acomoda.
+    this.fotoCarnet.precargar();
+
     try {
       if (this.mediaStream) {
         this.stopCamera();
@@ -311,18 +319,23 @@ export class Foto implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  /**
+   * Congela el fotograma COMPLETO y lo pasa a la revisión (`app-revision-foto`): recorte 3:4
+   * a la cara (600×800), fondo blanco y verificación por IA. Antes se guardaba el cuadro
+   * entero de la cámara (1280×720, apaisado y con el fondo de la casa).
+   */
   capturePhoto(): void {
-    if (!this.videoElement || !this.canvasElement) return;
+    if (!this.videoElement) return;
 
     const video = this.videoElement.nativeElement;
-    const canvas = this.canvasElement.nativeElement;
 
     if (video.videoWidth === 0 || video.videoHeight === 0) {
       Swal.fire('Error', 'La cámara no está lista aún.', 'warning');
       return;
     }
 
-    // Capture exact video dimensions to maintain aspect ratio
+    // Lienzo propio (no el oculto de la plantilla): la revisión lo conserva mientras trabaja.
+    const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
 
@@ -330,17 +343,37 @@ export class Foto implements OnInit, OnDestroy {
     if (!ctx) return;
 
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    
-    // Get quality jpeg
-    this.capturedPhotoBase64 = canvas.toDataURL('image/jpeg', 0.9);
-    
-    // Stop camera to freeze on the captured image in UX mind
+
+    // Se apaga la cámara: la persona ve la revisión, no el video.
     this.stopCamera();
+    this.enRevision = canvas;
+    this.cdr.markForCheck();
   }
-  
+
   retakePhoto(): void {
     this.capturedPhotoBase64 = null;
     this.startCamera();
+  }
+
+  // ── Revisión (recorte + fondo blanco + IA) ──
+
+  /** La revisión aceptó la foto: se muestra y se sube de una vez (la revisión ya fue la confirmación). */
+  onFotoRevisada(ev: FotoAceptada): void {
+    this.enRevision = null;
+    this.capturedPhotoBase64 = ev.dataUrl;
+    this.fotoSaved = false;
+    this.cdr.markForCheck();
+    void this.subirFoto(ev.archivo, ev.dataUrl);
+  }
+
+  onRepetirRevision(): void {
+    this.enRevision = null;
+    this.startCamera();
+  }
+
+  onCancelarRevision(): void {
+    this.enRevision = null;
+    this.cdr.markForCheck();
   }
 
   // ── Guardar ──
@@ -384,6 +417,16 @@ export class Foto implements OnInit, OnDestroy {
 
     const fileName = `foto_${numeroCedula}_${Date.now()}.jpg`;
     const file = this.dataUrlToFile(this.capturedPhotoBase64, fileName);
+    await this.subirFoto(file, this.capturedPhotoBase64);
+  }
+
+  /**
+   * Sube la foto a biometría (tipo 89) con reintentos y respaldo local. La usa el botón
+   * "Guardar Foto" (reintento manual) y la revisión al aceptar la foto.
+   */
+  private async subirFoto(file: File, dataUrl: string): Promise<void> {
+    const numeroCedula = (this.form.value.numeroCedula || '').toString().trim();
+    if (!numeroCedula || this.saving) return;
 
     this.saving = true;
     this.cdr.markForCheck();
@@ -396,7 +439,7 @@ export class Foto implements OnInit, OnDestroy {
     });
 
     // Persistir captura para recuperación si el upload falla
-    this.persistPendingFoto(numeroCedula, this.capturedPhotoBase64);
+    this.persistPendingFoto(numeroCedula, dataUrl);
 
     try {
       await this.uploadWithRetry(() => this.candidateS.uploadFoto(numeroCedula, file));

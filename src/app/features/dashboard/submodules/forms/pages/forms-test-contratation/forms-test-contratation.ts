@@ -1,4 +1,4 @@
-import {  Component, Inject, OnInit, Optional, PLATFORM_ID, ViewChild, ChangeDetectorRef, AfterViewInit, OnDestroy, Injectable , ChangeDetectionStrategy } from '@angular/core';
+import {  Component, Inject, OnInit, Optional, PLATFORM_ID, ViewChild, ChangeDetectorRef, AfterViewInit, OnDestroy, Injectable , ChangeDetectionStrategy, inject } from '@angular/core';
 import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { FormBuilder, FormGroup, Validators, FormControl, FormArray, ReactiveFormsModule, AbstractControl, ValidatorFn, ValidationErrors } from '@angular/forms';
 import { MatStepper, MatStepperModule } from '@angular/material/stepper';
@@ -28,8 +28,13 @@ import { DocumentManagementS } from '../../../../../../shared/services/document-
 import { CandidatoNewS } from '../../../../../../shared/services/candidato-new/candidato-new-s';
 import { CapturaCedula } from '../../../../../../shared/components/captura-cedula/captura-cedula';
 import { CapturaFoto } from '../../../../../../shared/components/captura-foto/captura-foto';
+import { OficinasSeleccionService } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.service';
+import { OpcionesOficina } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.util';
 import { PoliciesModal } from '../../components/policies-modal/policies-modal';
 import { detectarDominioEnUsuario } from './email-warning.util';
+import {
+  ResultadoCredencial, SolicitudCodigo, anexarConCodigo, leerAgregarCredenciales, leerSolicitudCodigo, pasosCodigoConSwal,
+} from '../../../../../../shared/services/credencial-codigo/credencial-codigo.util';
 
 // Claves con prefijo propio. Antes la guardia del borrador vivía en
 // 'numeroCedula', la MISMA clave que escribe form-vacancies.ts:527; si la
@@ -93,31 +98,9 @@ const PARENT_STATUS_OPTIONS = [
 ];
 const MOTIVO_RETIRO_OPTIONS = ['VOLUNTARIO', 'TERMINACION DE CONTRATO', 'ABANDONO DE CARGO'];
 
-// Fuente de verdad: gestion_admin.Sede == NUMERO_POR_OFICINA del backend
-// (GET /gestion_contratacion/oficinas/). Toda oficina de esta lista TIENE
-// rango de numeracion de contratos; si se agrega una que no lo tenga, el
-// backend rechaza el guardado con 400.
-const OFICINAS = [
-  'ADMINISTRATIVOS',
-  'ANDES',
-  'BOSA',
-  'CARTAGENITA',
-  'FACA_PRIMERA',
-  'FACA_PRINCIPAL',
-  'FONTIBÓN',
-  'FORANEOS',
-  'FUNZA',
-  'MADRID',
-  'MONTE_VERDE',
-  'ROSAL',
-  'SOACHA',
-  'SOTAQUIRA',
-  'SUBA',
-  'TOCANCIPÁ',
-  'USME',
-  'VIRTUAL',
-  'ZIPAQUIRÁ',
-];
+// Oficinas: ya no hay lista fija aquí. Salen de GET /gestion_admin/sedes/public/?seleccion=1
+// (pedido #3: sin ANDES ni MONTE_VERDE), con respaldo a la lista de siempre sin esas dos
+// (`OFICINAS_RESPALDO`). Ver `oficinas` y `cargarOficinas()` en el componente.
 
 /**
  * Reglas de número de documento POR TIPO. Este par (tipo, número) es la llave
@@ -387,7 +370,21 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   opcionBinaria = OPCION_BINARIA;
   parentStatusOptions = PARENT_STATUS_OPTIONS;
   motivoRetiroOptions = MOTIVO_RETIRO_OPTIONS;
-  oficinas = OFICINAS;
+
+  // Oficinas que Selección ofrece (pedido #3). Si el registro ya trae una que no se ofrece
+  // (prefill o borrador viejo con ANDES), se conserva como opción para no perder el dato.
+  private readonly oficinasSeleccion = inject(OficinasSeleccionService);
+  private readonly opcionesOficina = new OpcionesOficina();
+  get oficinas(): string[] {
+    return this.opcionesOficina.para(this.formHojaDeVida2?.get('oficina')?.value);
+  }
+
+  private cargarOficinas(): void {
+    this.oficinasSeleccion.nombres().pipe(takeUntil(this.destroy$)).subscribe((lista) => {
+      this.opcionesOficina.fijarBase(lista);
+      this.cdr.markForCheck();
+    });
+  }
 
   dominiosCorreo = [
     'GMAIL.COM', 'HOTMAIL.COM', 'YAHOO.COM', 'ICLOUD.COM', 'OUTLOOK.COM',
@@ -562,6 +559,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   ngOnInit(): void {
     this.openPoliciesDialog();
     this.loadCatalogs();
+    this.cargarOficinas();
     this.cargarDatosJSON(); // Colombia
     this.initObservables();
     this.initSearchFilters();
@@ -812,7 +810,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       refPersonal1SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferencia1: ['', phone],
       ocupacionReferencia1: [''],
-      direccionReferenciaPersonal1: ['', [Validators.required]],
+      direccionReferenciaPersonal1: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       tiempoConoceReferenciaPersonal1: [''],
       // Parentesco también en las PERSONALES (p. ej. AMIGO(A)): la entrevista
       // de Selección en TesoroApp lo precarga y quedaba siempre vacío.
@@ -825,7 +823,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       refPersonal2SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferencia2: ['', phone],
       ocupacionReferencia2: [''],
-      direccionReferenciaPersonal2: ['', [Validators.required]],
+      direccionReferenciaPersonal2: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       tiempoConoceReferenciaPersonal2: [''],
       parentescoReferenciaPersonal2: ['', req],
 
@@ -836,7 +834,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       refFamiliar1SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferenciaFamiliar1: ['', phone],
       ocupacionReferenciaFamiliar1: [''],
-      direccionReferenciaFamiliar1: ['', [Validators.required]],
+      direccionReferenciaFamiliar1: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       parentescoReferenciaFamiliar1: ['', req],
       // barrioReferenciaFamiliar1 REMOVED
 
@@ -847,7 +845,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       refFamiliar2SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferenciaFamiliar2: ['', phone],
       ocupacionReferenciaFamiliar2: [''],
-      direccionReferenciaFamiliar2: ['', [Validators.required]],
+      direccionReferenciaFamiliar2: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       parentescoReferenciaFamiliar2: ['', req],
       // barrioReferenciaFamiliar2 REMOVED
 
@@ -1970,7 +1968,9 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     const promises = pend.map(k => {
       const d = this.uploadedFiles[k];
       if (!d) return Promise.resolve(true);
-      return firstValueFrom(this.gestionDocumentosService.guardarDocumento(d.fileName, this.numeroCedula, this.typeMap[k], d.file as File))
+      // ADR-010: número limpio + tipo de la persona (el servicio quita la x vieja).
+      return firstValueFrom(this.gestionDocumentosService.guardarDocumento(d.fileName, this.numeroCedula, this.typeMap[k], d.file as File,
+        undefined, this.formHojaDeVida2?.get('tipoDoc')?.value))
         .then(() => { this.archivosSubidos.add(k); return true; });
     });
     return Promise.all(promises).then(() => true).catch(() => false);
@@ -2030,7 +2030,9 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       const d = this.soportesHijo[i]!;
       const doc = String(arr?.at(i)?.get('docIdentidadHijo')?.value || '').trim();
       if (!doc) return Promise.resolve(true); // sin documento del hijo no hay owner estable
-      return firstValueFrom(this.gestionDocumentosService.guardarDocumentoPorTipo(d.fileName, doc, 'SOPORTE_HIJO', d.file))
+      // ADR-010: el titular es el HIJO (su tipo y su número), no el padre.
+      return firstValueFrom(this.gestionDocumentosService.guardarDocumentoPorTipo(d.fileName, doc, 'SOPORTE_HIJO', d.file,
+        arr?.at(i)?.get('tipoDocHijo')?.value))
         .then(() => { this.soportesHijoSubidos.add(i); return true; });
     });
     return Promise.all(promises).then(() => true).catch(() => false);
@@ -4779,7 +4781,11 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
    * Endpoint público /gestion_admin/auth/agregar-credenciales/ (ms-auth-admin
    * V42). El backend rechaza cuentas administrativas y correos de otra persona;
    * los textos de `motivo` son contrato: acá se buscan "principal",
-   * "pertenece a otro" y "no existe una cuenta".
+   * "pertenece a otro", "no existe una cuenta" y "otro tipo de documento".
+   *
+   * Desde 2026-11-07 no escribe nada sin `codigo` (llega al correo PRINCIPAL de
+   * la cuenta): sin él responde `causa = CODIGO_REQUERIDO`. Ver
+   * `credencial-codigo.util.ts`.
    */
   private async agregarCorreoComoCredencial(
     apiUrl: string,
@@ -4788,25 +4794,38 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     correo: string,
     password: string,
     etiqueta: string = 'PERSONAL',
-  ): Promise<{ ok: boolean; rechazo?: string }> {
+    codigo?: string,
+  ): Promise<ResultadoCredencial> {
     const correoNorm = String(correo || '').trim().toLowerCase();
     if (!correoNorm || !password) return { ok: false, rechazo: 'Datos incompletos.' };
     try {
       // El tipo viaja SIEMPRE: la identidad es el par (tipo, número) y el
       // backend rechaza anexar a una cuenta cuyo tipo no coincida — (CC, 1234)
       // y (PPT, 1234) son personas distintas que comparten dígitos.
-      const res: any = await firstValueFrom(this.http.post(
-        `${apiUrl}/gestion_admin/auth/agregar-credenciales/`,
-        { numero_de_documento: cedula, tipo_documento: tipoDoc, credenciales: [{ correo: correoNorm, password, etiqueta }] }
-      ));
-      const agregadas = Array.isArray(res?.agregadas) ? res.agregadas : [];
-      const rechazadas = Array.isArray(res?.rechazadas) ? res.rechazadas : [];
-      if (agregadas.length > 0) return { ok: true };
-      if (rechazadas.length > 0) return { ok: false, rechazo: String(rechazadas[0]?.motivo || '') };
-      return { ok: false };
+      const body: any = { numero_de_documento: cedula, tipo_documento: tipoDoc, credenciales: [{ correo: correoNorm, password, etiqueta }] };
+      // STRING siempre: como número se pierde el cero inicial ("012345" → 12345).
+      if (codigo) body.codigo = String(codigo);
+      const res: any = await firstValueFrom(this.http.post(`${apiUrl}/gestion_admin/auth/agregar-credenciales/`, body));
+      return leerAgregarCredenciales(res);
     } catch (e: any) {
       console.warn('[credencial] no se pudo anexar:', e?.status, e?.error);
-      return { ok: false };
+      const status = Number(e?.status ?? 0);
+      return { ok: false, red: !status || status >= 500 };
+    }
+  }
+
+  /** Pide el código que autoriza anexar `correo`; llega al correo PRINCIPAL de la cuenta. */
+  private async solicitarCodigoCredencial(apiUrl: string, tipoDoc: string, cedula: string, correo: string): Promise<SolicitudCodigo> {
+    try {
+      const res: any = await firstValueFrom(this.http.post(
+        `${apiUrl}/gestion_admin/auth/agregar-credenciales/codigo/`,
+        { numero_de_documento: cedula, tipo_documento: tipoDoc, correo: String(correo || '').trim().toLowerCase() }
+      ));
+      return leerSolicitudCodigo(res, 200);
+    } catch (e: any) {
+      // 429 (límite por IP) y 400 (correo mal formado) traen {motivo, mensaje} en el cuerpo.
+      console.warn('[credencial] no se pudo pedir el código:', e?.status, e?.error?.motivo);
+      return leerSolicitudCodigo(e?.error, Number(e?.status ?? 0));
     }
   }
 
@@ -4819,7 +4838,20 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   private async manejarCuentaExistente(apiUrl: string, tipoDoc: string, cedula: string, correo: string, password: string): Promise<void> {
     const usuarioAcceso = this.usuarioDeAcceso(tipoDoc, cedula);
     const correoLower = (correo || '').toLowerCase();
-    const cred = await this.agregarCorreoComoCredencial(apiUrl, tipoDoc, cedula, correoLower, password);
+    let cred = await this.agregarCorreoComoCredencial(apiUrl, tipoDoc, cedula, correoLower, password);
+
+    // Las validaciones que no escriben ("principal", "pertenece a otro"…) salen
+    // igual con o sin código; si todo cuadra y solo falta probar que la cuenta es
+    // suya, se le ofrece el código al correo registrado y se reintenta con él.
+    if (!cred.ok && cred.causa === 'CODIGO_REQUERIDO') {
+      cred = await anexarConCodigo(pasosCodigoConSwal({
+        correo: correoLower,
+        titulo: 'Su cuenta ya existe',
+        intro: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b> y su documento ya tiene una cuenta de acceso.</p>`,
+        pedirCodigo: () => this.solicitarCodigoCredencial(apiUrl, tipoDoc, cedula, correoLower),
+        agregarConCodigo: (codigo) => this.agregarCorreoComoCredencial(apiUrl, tipoDoc, cedula, correoLower, password, 'PERSONAL', codigo),
+      }));
+    }
 
     if (!cred.ok && /otro tipo de documento/i.test(cred.rechazo || '')) {
       // El número existe pero con OTRO tipo de documento: es la cuenta de OTRA
@@ -4845,11 +4877,22 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
+    // El correo del formulario solo sirve para entrar si quedó agregado o si ya
+    // era el principal: en cualquier otro caso la caja NO lo ofrece (antes decía
+    // "También puede entrar con su correo X" aunque el backend lo hubiera rechazado).
+    const yaEsPrincipal = !cred.ok && /principal/i.test(cred.rechazo || '');
+    const correoQueSirve = cred.ok || yaEsPrincipal ? correoLower : undefined;
+    const registrado = cred.correoRegistrado
+      ? ` Puede seguir entrando con su correo registrado <b>${this.esc(cred.correoRegistrado)}</b>.`
+      : '';
     const detalleCorreo = cred.ok
       ? `<p style="text-align:left;">Además, agregamos <b>${this.esc(correoLower)}</b> como correo de acceso adicional: puede ingresar con cualquiera de sus correos, cada uno con su propia contraseña.</p>`
-      : /principal/i.test(cred.rechazo || '')
+      : yaEsPrincipal
         ? `<p style="text-align:left;">Ese correo ya es su acceso: ingrese con él y su número de documento.</p>`
-        : '';
+        : cred.sinVerificar
+          ? `<p style="text-align:left;">No agregamos <b>${this.esc(correoLower)}</b> como correo de acceso.${registrado}</p>
+             ${cred.aviso ? `<p style="text-align:left;color:#b45309;">${this.esc(cred.aviso)}</p>` : ''}`
+          : '';
 
     Swal.fire({
       icon: 'info',
@@ -4857,7 +4900,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       html: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b>.</p>
              <p style="text-align:left;">Su documento (o su correo) <b>ya tiene una cuenta de acceso</b> en el portal, así que no fue necesario crear una nueva.</p>
              ${detalleCorreo}
-             ${this.cajaCredenciales(usuarioAcceso, cedula, correoLower)}
+             ${this.cajaCredenciales(usuarioAcceso, cedula, correoQueSirve)}
              <p style="text-align:left;font-size:13px;color:#6b7280;">Si no puede ingresar con estos datos, comuníquese con la oficina con su cédula: <b>${this.esc(cedula)}</b>.</p>`,
       confirmButtonText: 'Entendido',
       confirmButtonColor: '#111827',

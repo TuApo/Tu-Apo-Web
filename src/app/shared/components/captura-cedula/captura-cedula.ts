@@ -73,6 +73,9 @@ export class CapturaCedula implements OnDestroy {
   /** Cédula bajo la que se archiva el PDF. Sin ella la captura queda bloqueada. */
   @Input() cedula = '';
 
+  /** Tipo de documento de la persona (CC, PPT, CE…): ADR-010, el expediente es (tipo, número). */
+  @Input() tipoDocumento: string | null | undefined = null;
+
   /** Se emite cuando el PDF quedó guardado en el expediente. */
   @Output() guardado = new EventEmitter<void>();
 
@@ -513,7 +516,8 @@ export class CapturaCedula implements OnDestroy {
 
       Swal.fire({ title: 'Guardando...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
       await firstValueFrom(
-        this.documentos.guardarDocumento(this.nombreArchivo(), this.cedulaLimpia, TIPO_DOCUMENTAL_CEDULA, file)
+        this.documentos.guardarDocumento(this.nombreArchivo(), this.cedulaLimpia, TIPO_DOCUMENTAL_CEDULA, file,
+          undefined, this.tipoDocumento)
       );
 
       this.guardadoOk = true;

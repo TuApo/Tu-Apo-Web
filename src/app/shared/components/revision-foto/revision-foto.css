@@ -1,0 +1,290 @@
+:host {
+  --rf-tinta: #111827;
+  --rf-suave: #6b7280;
+  --rf-linea: #e5e7eb;
+  --rf-ok: #16a34a;
+  --rf-ok-fondo: #ecfdf3;
+  --rf-mal: #b3261e;
+  --rf-mal-fondo: #fdecea;
+  --rf-aviso: #8a5a00;
+  --rf-aviso-fondo: #fff7e6;
+  display: contents;
+}
+
+* { box-sizing: border-box; }
+
+/* Por encima del visor de la cámara de los dos formularios (z-index 90 y 1200). */
+.rf-capa {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(17, 24, 39, 0.72);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.rf-tarjeta {
+  width: min(760px, 100%);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  color: var(--rf-tinta);
+  border-radius: 16px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  outline: none;
+  font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.rf-cab {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--rf-linea);
+}
+
+.rf-cab h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.rf-cerrar {
+  border: none;
+  background: none;
+  font-size: 26px;
+  line-height: 1;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--rf-suave);
+  cursor: pointer;
+}
+
+.rf-cerrar:hover { background: #f3f4f6; }
+
+.rf-cuerpo {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) 1fr;
+  gap: 18px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+/* La foto: 3:4, con el borde que dice cómo va la revisión. */
+.rf-foto {
+  position: relative;
+  margin: 0;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #f3f4f6;
+  border: 3px solid var(--rf-linea);
+  transition: border-color 0.2s;
+}
+
+.rf-foto.rf-ok { border-color: var(--rf-ok); }
+.rf-foto.rf-mal { border-color: var(--rf-mal); }
+
+.rf-foto img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rf-esqueleto {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+/* Barrido mientras la IA revisa: dice "estoy mirando" sin un texto más. */
+.rf-barrido {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 30%;
+  top: -30%;
+  background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: rf-barrer 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes rf-barrer {
+  to { top: 100%; }
+}
+
+.rf-lado {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Los tres pasos, con su estado. */
+.rf-pasos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.rf-pasos li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--rf-suave);
+}
+
+.rf-marca {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--rf-linea);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.rf-pasos li[data-estado='activo'] { color: var(--rf-tinta); font-weight: 600; }
+.rf-pasos li[data-estado='activo'] .rf-marca {
+  border-color: var(--rf-acento, #111827);
+  border-right-color: transparent;
+  animation: rf-girar 0.9s linear infinite;
+}
+
+.rf-pasos li[data-estado='ok'] { color: var(--rf-tinta); }
+.rf-pasos li[data-estado='ok'] .rf-marca { background: var(--rf-ok); border-color: var(--rf-ok); }
+.rf-pasos li[data-estado='ok'] .rf-marca::after { content: '✓'; }
+
+.rf-pasos li[data-estado='mal'] { color: var(--rf-mal); }
+.rf-pasos li[data-estado='mal'] .rf-marca { background: var(--rf-mal); border-color: var(--rf-mal); }
+.rf-pasos li[data-estado='mal'] .rf-marca::after { content: '✕'; }
+
+.rf-pasos li[data-estado='omitido'] .rf-marca { background: #d1d5db; border-color: #d1d5db; }
+.rf-pasos li[data-estado='omitido'] .rf-marca::after { content: '–'; }
+
+.rf-mensaje p { margin: 0 0 6px; font-size: 15px; line-height: 1.45; }
+
+.rf-texto-ok {
+  color: var(--rf-ok);
+  font-weight: 700;
+  background: var(--rf-ok-fondo);
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+
+.rf-texto-mal { color: var(--rf-mal); font-weight: 700; }
+
+.rf-texto-aviso {
+  color: var(--rf-aviso);
+  font-weight: 700;
+  background: var(--rf-aviso-fondo);
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+
+.rf-motivos {
+  margin: 4px 0 8px;
+  padding: 10px 12px 10px 30px;
+  background: var(--rf-mal-fondo);
+  border-radius: 10px;
+  color: var(--rf-mal);
+  font-size: 14px;
+  display: grid;
+  gap: 4px;
+}
+
+.rf-nota { color: var(--rf-suave); font-size: 13px !important; }
+
+.rf-consejos {
+  border: 1px dashed var(--rf-linea);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--rf-suave);
+}
+
+.rf-consejos ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+
+/* Tras varios rechazos: cómo tomarla, no solo qué falló. */
+.rf-consejos-ia {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 14px;
+}
+
+.rf-consejos-ia ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+
+.rf-acciones {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--rf-linea);
+  background: #fff;
+}
+
+.rf-btn {
+  font: inherit;
+  font-weight: 700;
+  font-size: 15px;
+  border-radius: 999px;
+  padding: 13px 20px;
+  min-height: 48px;
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.rf-btn:disabled { opacity: 0.5; cursor: default; }
+.rf-sec { background: #fff; border-color: var(--rf-linea); color: var(--rf-tinta); }
+.rf-pri { background: var(--rf-acento, #111827); color: #fff; min-width: 200px; }
+
+.rf-girando {
+  display: inline-block;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 3px solid var(--rf-linea);
+  border-top-color: var(--rf-acento, #111827);
+  animation: rf-girar 0.9s linear infinite;
+}
+
+.rf-girando.rf-chico { width: 16px; height: 16px; border-width: 2px; border-color: rgba(255, 255, 255, 0.4); border-top-color: #fff; }
+
+@keyframes rf-girar {
+  to { transform: rotate(360deg); }
+}
+
+/* Celular: foto arriba, texto debajo y botones siempre a mano. */
+@media (max-width: 640px) {
+  .rf-capa { padding: 0; place-items: stretch; }
+  .rf-tarjeta { width: 100%; max-height: 100dvh; height: 100dvh; border-radius: 0; }
+  .rf-cuerpo { grid-template-columns: 1fr; }
+  .rf-foto { width: min(62vw, 260px); margin: 0 auto; }
+  .rf-acciones .rf-btn { flex: 1 1 0; min-width: 0; padding: 13px 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rf-barrido, .rf-girando, .rf-pasos li[data-estado='activo'] .rf-marca { animation: none; }
+}

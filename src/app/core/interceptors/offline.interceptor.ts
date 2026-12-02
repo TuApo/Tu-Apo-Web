@@ -11,8 +11,18 @@ export const offlineInterceptor: HttpInterceptorFn = (req: HttpRequest<any>, nex
   const dbService = inject(DbService);
 
   const isExcluded = req.url.includes('/login') || req.url.includes('/token');
+  // Prueba de propiedad por código (agregar-credenciales y su /codigo/, 2026-11-07): NUNCA
+  // se encola. Un código pedido sin red saldría horas después a un buzón que nadie mira y
+  // el reintento llegaría con el código vencido. Sin red, que falle y el formulario avise.
+  //
+  // 2026-11-08: tampoco el login ni la recuperación por código ni la clave nueva. Encolado,
+  // reset-contrasena guardaba la clave nueva en claro en IndexedDB y respondía un 200 falso; y
+  // desde que la clave inicial (= documento) no da sesión, la recuperación es la única entrada.
+  // (/register no se toca aquí: es del formulario y decide él qué hacer sin red.)
+  const noEncolar = req.url.includes('/agregar-credenciales')
+    || /\/gestion_admin\/auth\/(login|solicitar-otp|verificar-otp|reset-contrasena|cambiar-contrasena)\b/.test(req.url);
 
-  if (networkService.isOnline || isExcluded) {
+  if (networkService.isOnline || isExcluded || noEncolar) {
     return next(req).pipe(
       map((event: HttpEvent<any>) => {
         if (event instanceof HttpResponse && req.method === 'GET') {
@@ -22,7 +32,7 @@ export const offlineInterceptor: HttpInterceptorFn = (req: HttpRequest<any>, nex
         return event;
       }),
       catchError((error: HttpErrorResponse) => {
-        if (error.status === 0 || error.status === 504) {
+        if (!noEncolar && (error.status === 0 || error.status === 504)) {
           return handleOfflineRequest(req, dbService);
         }
         return throwError(() => error);

@@ -198,6 +198,67 @@ export const NIVELES_SUPERIORES = [
 ];
 
 /**
+ * «Título obtenido» sale del GRADO (pedido de Selección, 2026-11-28). Era texto libre y la ficha
+ * técnica, la social y Minerva imprimían lo que la persona escribiera. Es el ÚLTIMO título que ya
+ * obtuvo, no el del grado que eligió (corrección del usuario, 11-28 tarde):
+ *   - de primero a quinto: «TRANSICIÓN», fijo (lo último terminado es el preescolar);
+ *   - de sexto a undécimo: «PRIMARIA», fijo (también con undécimo, así lo pidió el usuario);
+ *   - con «Otros» (estudió después del colegio): se elige de TITULOS_COLOMBIA, que empieza por
+ *     «Bachiller»; sin texto libre;
+ *   - con «Sin estudio» no se pregunta. Sin nota de ayuda bajo el campo (pedido del usuario).
+ * Solo aplica a quien YA no estudia: quien estudia hoy responde «¿Qué está estudiando?», que va a
+ * la misma columna `titulo_obtenido`.
+ */
+export const TITULO_TRANSICION = { codigo: 'TRANSICIÓN', descripcion: 'Transición' };
+export const TITULO_PRIMARIA = { codigo: 'PRIMARIA', descripcion: 'Primaria' };
+
+/** Títulos que se otorgan en Colombia (media, formación para el trabajo, SENA y educación superior). */
+export const TITULOS_COLOMBIA = [
+  { codigo: 'BACHILLER', descripcion: 'Bachiller' },
+  { codigo: 'BACHILLER TÉCNICO', descripcion: 'Bachiller técnico (comercial, agropecuario, industrial…)' },
+  { codigo: 'NORMALISTA SUPERIOR', descripcion: 'Normalista superior' },
+  { codigo: 'OPERARIO', descripcion: 'Operario (SENA)' },
+  { codigo: 'AUXILIAR', descripcion: 'Auxiliar (SENA o instituto)' },
+  { codigo: 'TÉCNICO LABORAL', descripcion: 'Técnico laboral (SENA o instituto)' },
+  { codigo: 'TÉCNICO PROFESIONAL', descripcion: 'Técnico profesional (institución de educación superior)' },
+  { codigo: 'TECNÓLOGO', descripcion: 'Tecnólogo' },
+  { codigo: 'PROFESIONAL UNIVERSITARIO', descripcion: 'Profesional universitario' },
+  { codigo: 'LICENCIADO', descripcion: 'Licenciado (docente)' },
+  { codigo: 'ESPECIALISTA', descripcion: 'Especialista (especialización)' },
+  { codigo: 'MAGÍSTER', descripcion: 'Magíster (maestría)' },
+  { codigo: 'DOCTOR', descripcion: 'Doctor (doctorado)' },
+];
+
+const sinTildes = (x: unknown) =>
+  String(x ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+
+/** El título que impone el grado (1-5 → Transición, 6-11 → Primaria), o null si no lo impone. */
+export function tituloFijoDelGrado(grado: unknown): { codigo: string; descripcion: string } | null {
+  const g = String(grado ?? '').trim();
+  if (!/^\d{1,2}$/.test(g)) return null;
+  const n = Number(g);
+  if (n >= 1 && n <= 5) return TITULO_TRANSICION;
+  if (n >= 6 && n <= 11) return TITULO_PRIMARIA;
+  return null;
+}
+
+/** ¿Con este grado se pregunta el título? Con un grado de colegio o con «Otros»; con «Sin estudio», no. */
+export function gradoPideTitulo(grado: unknown): boolean {
+  return !!tituloFijoDelGrado(grado) || sinTildes(grado) === 'OTROS';
+}
+
+/**
+ * Un título guardado -> la opción de TITULOS_COLOMBIA que le toca, o '' si no es ninguna. La
+ * Entrevista de TesoroApp guarda sin tildes ("TECNOLOGO"); el texto libre de antes («técnico en
+ * sistemas») no es una opción y queda para volver a elegir.
+ */
+export function tituloDeLista(v: unknown): string {
+  const t = sinTildes(v) === 'BACHILLER ACADEMICO' ? 'BACHILLER' : sinTildes(v);   // opción de la primera versión
+  if (!t) return '';
+  return TITULOS_COLOMBIA.find(o => sinTildes(o.codigo) === t || sinTildes(o.descripcion) === t)?.codigo ?? '';
+}
+
+/**
  * `estudios_extra` guardado -> la opción de NIVELES_SUPERIORES que le toca, o '' si no casa con
  * ninguna. La Entrevista de TesoroApp guarda sin tildes ("TECNOLOGO") y el formulario viejo dejaba
  * varias marcas ("NINGUNA,TÉCNICO"): precargado tal cual, el select se veía vacío pero el control
@@ -807,10 +868,12 @@ export const PASOS: PasoDef[] = [
         name: 'anoFinalizacionPrevisto', label: '¿En qué año termina?', tipo: 'select',
         cat: '@ANIOS_ADELANTE', siCampo: 'estudiaActualmente', siValor: ['SI'],
       },
+      // 2026-11-28: ya no es texto libre. '@TITULOS' resuelve las opciones con el grado
+      // (`tituloFijoDelGrado` / TITULOS_COLOMBIA): con un grado de colegio queda fijo y bloqueado;
+      // con «Otros», lista obligatoria; con «Sin estudio» no se ve (`gradoPideTitulo`). Sin ayuda.
       {
-        name: 'tituloObtenido', label: 'Título obtenido', tipo: 'texto',
+        name: 'tituloObtenido', label: 'Título obtenido', tipo: 'select', cat: '@TITULOS', req: true,
         siCampo: 'estudiaActualmente', siValor: ['NO'],
-        ayuda: 'Ejemplo: Bachiller académico. Si no terminó ningún estudio, déjelo vacío.',
       },
       {
         name: 'nombreInstitucion', label: 'Nombre del colegio o institución', tipo: 'texto',
@@ -907,6 +970,72 @@ export const PASOS: PasoDef[] = [
 ];
 
 /**
+ * Tipo de documento de un HIJO (catálogo TIPOS_DOC_DEPENDIENTE, 24-nov-2026).
+ *
+ * La lista es la de SISPRO/BDUA/PILA para afiliar beneficiarios a la EPS y a la caja (Circular
+ * Externa 024 de 2019 de MinSalud, tablas 1 a 3; Resolución 572 de 2022 para el PPT). El código que
+ * se GUARDA es el del sistema: «PPT» y «PEP» (como en TIPOS_IDENTIFICACION del titular, ms-templates
+ * y los robots); en SISPRO son «PT» y «PE» (va en `codigo_sispro` del catálogo).
+ *
+ * `patron` se prueba sobre el número sin espacios al principio ni al final y en MAYÚSCULAS. Las
+ * longitudes de RC y TI son las del NUIP; las de PPT (1 a 8 dígitos) salen de la Resolución 572 de
+ * 2022; la del PEP (15 dígitos) es la del permiso de Migración Colombia. Para pasaporte, SC, CD,
+ * DE, CN, MS y AS la norma no fija un formato único: se acepta alfanumérico de largo razonable.
+ */
+export interface ReglaDocHijo {
+  patron: RegExp;
+  mensaje: string;
+  /** Solo números: el celular puede mostrar el teclado numérico. */
+  numerico: boolean;
+}
+
+export const REGLAS_DOC_HIJO: Readonly<Record<string, ReglaDocHijo>> = {
+  RC: { patron: /^\d{10,11}$/, numerico: true, mensaje: 'El registro civil (NUIP) tiene 10 u 11 números, sin puntos ni letras.' },
+  TI: { patron: /^\d{10,11}$/, numerico: true, mensaje: 'La tarjeta de identidad tiene 10 u 11 números, sin puntos ni letras.' },
+  CC: { patron: /^\d{6,10}$/, numerico: true, mensaje: 'La cédula tiene entre 6 y 10 números, sin puntos ni letras.' },
+  PPT: { patron: /^\d{4,8}$/, numerico: true, mensaje: 'El PPT tiene hasta 8 números, sin puntos ni letras.' },
+  PEP: { patron: /^\d{15}$/, numerico: true, mensaje: 'El PEP tiene 15 números, sin puntos ni letras.' },
+  CE: { patron: /^\d{3,7}$/, numerico: true, mensaje: 'La cédula de extranjería tiene hasta 7 números, sin puntos ni letras.' },
+  PA: { patron: /^[A-Z0-9]{5,16}$/, numerico: false, mensaje: 'El pasaporte lleva entre 5 y 16 letras o números, sin espacios ni guiones.' },
+  SC: { patron: /^[A-Z0-9]{4,16}$/, numerico: false, mensaje: 'El salvoconducto lleva entre 4 y 16 letras o números, sin espacios ni guiones.' },
+  CD: { patron: /^[A-Z0-9]{4,16}$/, numerico: false, mensaje: 'El carné diplomático lleva entre 4 y 16 letras o números, sin espacios ni guiones.' },
+  DE: { patron: /^[A-Z0-9]{3,20}$/, numerico: false, mensaje: 'El documento extranjero lleva entre 3 y 20 letras o números, sin espacios ni guiones.' },
+  CN: { patron: /^[A-Z0-9]{6,15}$/, numerico: false, mensaje: 'Escriba el número del certificado de nacido vivo (6 a 15 letras o números).' },
+  // MS/AS: el número lo compone la entidad (ICBF, EPS, INPEC…): Circular 024 de 2019, tabla 3.
+  MS: { patron: /^[A-Z0-9]{4,12}$/, numerico: false, mensaje: 'Escriba el número que le asignó el ICBF, la EPS o la entidad (4 a 12 letras o números).' },
+  AS: { patron: /^[A-Z0-9]{4,12}$/, numerico: false, mensaje: 'Escriba el número que le asignó la EPS o la entidad (4 a 12 letras o números).' },
+};
+
+/** Ayuda bajo «Tipo de documento» del hijo: ¿qué documento tiene su hijo? */
+export const AYUDA_TIPO_DOC_HIJO =
+  'Menor de 7 años: registro civil. De 7 a 17: tarjeta de identidad. De 18 en adelante: cédula. '
+  + 'Si es venezolano: PPT (o PEP si aún no tiene PPT). Otros extranjeros: cédula de extranjería o pasaporte.';
+
+/** Código del tipo como lo guarda el sistema: «c.c» → «CC», «p.p.t» → «PPT». */
+function claveTipoDocHijo(tipo: unknown): string {
+  return String(tipo ?? '').toUpperCase().replace(/[^A-Z]/g, '');
+}
+
+/**
+ * Qué está mal en el número de documento de un hijo según su tipo, o null si está bien. Con el
+ * número vacío o un tipo que no está en la lista (datos viejos) no opina: lo obligatorio lo dice
+ * `req` y un tipo desconocido no se adivina.
+ */
+export function problemaDocumentoHijo(tipo: unknown, numero: unknown): string | null {
+  const n = String(numero ?? '').trim().toUpperCase();
+  if (!n) return null;
+  const regla = REGLAS_DOC_HIJO[claveTipoDocHijo(tipo)];
+  if (!regla) return null;
+  return regla.patron.test(n) ? null : regla.mensaje;
+}
+
+/** `inputmode` del número del hijo: teclado numérico salvo los documentos que llevan letras. */
+export function inputmodeDocHijo(tipo: unknown): 'numeric' | 'text' {
+  const regla = REGLAS_DOC_HIJO[claveTipoDocHijo(tipo)];
+  return !regla || regla.numerico ? 'numeric' : 'text';
+}
+
+/**
  * Campos del bloque repetible de hijos (paso especial).
  *
  * RF-045: nombres y apellidos en campos propios. RF-046: tipo de documento además del
@@ -917,8 +1046,12 @@ export const CAMPOS_HIJO: CampoDef[] = [
   { name: 'apellidosHijo', fase: 2, label: 'Apellidos', tipo: 'texto', req: true, regla: 'nombre' },
   { name: 'sexoHijo', fase: 2, label: 'Sexo', tipo: 'select', cat: 'SEXO', req: true },
   { name: 'fechaNacimientoHijo', label: 'Fecha de nacimiento', tipo: 'fecha3', req: true, ancho: 'completo' },
-  { name: 'tipoDocHijo', fase: 2, label: 'Tipo de documento', tipo: 'select', req: true, cat: 'TIPOS_DOC_DEPENDIENTE' },
-  { name: 'docIdentidadHijo', fase: 2, label: 'Número de documento', tipo: 'tel', req: true, maxlength: 15 },
+  // 24-nov-2026: TIPOS_DOC_DEPENDIENTE trae la lista de SISPRO/BDUA (RC, TI, CC, PPT, PEP, CE, PA,
+  // SC, CD, DE, CN, MS, AS). El número se valida según el tipo: `problemaDocumentoHijo`.
+  { name: 'tipoDocHijo', fase: 2, label: 'Tipo de documento', tipo: 'select', req: true, cat: 'TIPOS_DOC_DEPENDIENTE', ayuda: AYUDA_TIPO_DOC_HIJO },
+  // Texto y no `tel`: pasaporte, salvoconducto, carné diplomático y documento extranjero llevan
+  // letras, y el teclado numérico del celular no deja escribirlas (ver `inputmodeDocHijo`).
+  { name: 'docIdentidadHijo', fase: 2, label: 'Número de documento', tipo: 'texto', req: true, maxlength: 20 },
   { name: 'ocupacionHijo', fase: 2, label: '¿Estudia o trabaja?', tipo: 'select', cat: '@OCUPACION_HIJO', req: true },
   // Solo obligatorio si el hijo estudia — la regla vive en el componente.
   { name: 'cursoHijo', fase: 2, label: 'Curso', tipo: 'texto' },

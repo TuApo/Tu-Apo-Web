@@ -11,6 +11,7 @@ import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute } from '@angular/router';
 import { MatDialog } from '@angular/material/dialog';
 import { of, throwError } from 'rxjs';
+import Swal from 'sweetalert2';
 
 import { FormsTestContratation } from './forms-test-contratation';
 import { detectarDominioEnUsuario } from './email-warning.util';
@@ -654,6 +655,160 @@ describe('FormsTestContratation (DOM)', () => {
       expect(input!.getAttribute('aria-describedby') || '').toContain('aviso-correo-usuario');
       expect(aviso()!.id).toBe('aviso-correo-usuario');
     });
+  });
+
+  // ------------------------------------------------------------------
+  // Cuenta existente: el correo del formulario como acceso ADICIONAL exige el
+  // código que llega al correo principal (ms-auth-admin, 2026-11-07).
+  // ------------------------------------------------------------------
+  describe('cuenta existente: correo adicional con código', () => {
+    const API = 'https://api.test';
+    const AGREGAR = `${API}/gestion_admin/auth/agregar-credenciales/`;
+    const CODIGO = `${API}/gestion_admin/auth/agregar-credenciales/codigo/`;
+    const TAMBIEN = 'También puede entrar con su correo';
+
+    let posts: Array<{ url: string; body: any }>;
+    let modales: any[];
+
+    /**
+     * Swal falso: decide por título y guarda cada modal. Todo lo que no es del
+     * flujo del código se DESCARTA: el componente tiene modales que recargan la
+     * página al confirmarlos («Recargar», «¡Éxito!») y un `isConfirmed` de más
+     * tumba el runner de karma.
+     */
+    const DESCARTADO = { isConfirmed: false, isDenied: false, isDismissed: true };
+    function fingirSwal(o: { acepta?: boolean; digitos?: string } = {}) {
+      modales = [];
+      spyOn(Swal, 'fire').and.callFake(((opts: any) => {
+        modales.push(opts);
+        if (opts?.confirmButtonText === 'Enviar código') {
+          return Promise.resolve((o.acepta ?? true) ? { isConfirmed: true } : DESCARTADO);
+        }
+        if (opts?.title === 'Escriba el código') return Promise.resolve({ isConfirmed: true, value: o.digitos ?? '012345' });
+        return Promise.resolve(DESCARTADO);
+      }) as any);
+    }
+
+    /** POST falso: responde por URL y por si trae código. */
+    function fingirPost(responder: (url: string, body: any) => any) {
+      posts = [];
+      const http = TestBed.inject(HttpClient) as any;
+      spyOn(http, 'post').and.callFake((url: string, body: any) => {
+        posts.push({ url, body });
+        return of(responder(url, body));
+      });
+    }
+
+    const aviso = () => modales[modales.length - 1];
+    const correr = () => (comp as any).manejarCuentaExistente(API, 'CC', '1023456789', 'NUEVO@GMAIL.COM', '1023456789');
+
+    it('CODIGO_REQUERIDO: ofrece el código, muestra el correo enmascarado y reintenta con el código como string', async () => {
+      fingirSwal();
+      fingirPost((url, body) => {
+        if (url === CODIGO) return { enviado: true, correo: 'm***o@gmail.com', motivo: '', vence_en_minutos: 10, mensaje: '' };
+        return body.codigo
+          ? { agregadas: [{ correo: 'nuevo@gmail.com', etiqueta: 'PERSONAL' }], rechazadas: [] }
+          : { agregadas: [], requiere_codigo: true, rechazadas: [{ correo: 'nuevo@gmail.com', motivo: 'Para agregar...', causa: 'CODIGO_REQUERIDO' }] };
+      });
+
+      await correr();
+
+      expect(posts.map((p) => p.url)).toEqual([AGREGAR, CODIGO, AGREGAR]);
+      expect(posts[1].body).toEqual({ numero_de_documento: '1023456789', tipo_documento: 'CC', correo: 'nuevo@gmail.com' });
+      expect(posts[0].body.codigo).toBeUndefined();
+      expect(posts[2].body.codigo).toBe('012345');
+      expect(typeof posts[2].body.codigo).toBe('string');
+
+      const oferta = modales.find((m) => m.confirmButtonText === 'Enviar código');
+      expect(oferta.html).toContain('le enviaremos un código a su correo registrado');
+      const digitos = modales.find((m) => m.title === 'Escriba el código');
+      expect(digitos.html).toContain('m***o@gmail.com');
+      expect(digitos.input).toBe('text');
+
+      expect(aviso().title).toBe('Su cuenta ya existe');
+      expect(aviso().html).toContain('agregamos <b>nuevo@gmail.com</b>');
+      expect(aviso().html).toContain(TAMBIEN);
+    });
+
+    it('«Ahora no»: no pide código y el aviso NO ofrece entrar con el correo', async () => {
+      fingirSwal({ acepta: false });
+      fingirPost(() => ({ agregadas: [], rechazadas: [{ motivo: 'Para agregar...', causa: 'CODIGO_REQUERIDO' }] }));
+
+      await correr();
+
+      expect(posts.map((p) => p.url)).toEqual([AGREGAR]);
+      expect(aviso().title).toBe('Su cuenta ya existe');
+      expect(aviso().html).toContain('No agregamos');
+      expect(aviso().html).not.toContain(TAMBIEN);
+    });
+
+    it('límite de envíos: avisa con el texto del backend, sin pedir dígitos ni ofrecer el correo', async () => {
+      fingirSwal();
+      fingirPost((url) => url === CODIGO
+        ? { enviado: false, motivo: 'limite', correo: 'm***o@gmail.com', mensaje: 'Ya pedimos varios códigos para esta cuenta.' }
+        : { agregadas: [], rechazadas: [{ motivo: 'Para agregar...', causa: 'CODIGO_REQUERIDO' }] });
+
+      await correr();
+
+      expect(modales.some((m) => m.title === 'Escriba el código')).toBeFalse();
+      expect(aviso().html).toContain('Ya pedimos varios códigos');
+      expect(aviso().html).toContain('m***o@gmail.com');
+      expect(aviso().html).not.toContain(TAMBIEN);
+    });
+
+    it('rechazo sin código (cuenta que no admite el formulario): la caja no ofrece el correo', async () => {
+      fingirSwal();
+      fingirPost(() => ({ agregadas: [], rechazadas: [{ motivo: 'Esta cuenta no admite credenciales desde el formulario público.' }] }));
+
+      await correr();
+
+      expect(posts.length).toBe(1);
+      expect(aviso().title).toBe('Su cuenta ya existe');
+      expect(aviso().html).not.toContain(TAMBIEN);
+    });
+
+    it('"principal": la caja sí ofrece el correo, sin pedir código', async () => {
+      fingirSwal();
+      fingirPost(() => ({ agregadas: [], rechazadas: [{ motivo: 'Ese correo ya es su acceso principal.' }] }));
+
+      await correr();
+
+      expect(posts.length).toBe(1);
+      expect(aviso().html).toContain('Ese correo ya es su acceso');
+      expect(aviso().html).toContain(TAMBIEN);
+    });
+
+    it('"pertenece a otro" y "no existe una cuenta": piden cambiar el correo', async () => {
+      for (const motivo of ['El correo pertenece a otro usuario.', 'No existe una cuenta con ese documento.']) {
+        fingirSwalOtraVez();
+        fingirPostOtraVez(() => ({ agregadas: [], rechazadas: [{ motivo }] }));
+        await correr();
+        expect(aviso().title).withContext(motivo).toBe('Ese correo pertenece a otra cédula');
+      }
+    });
+
+    it('"otro tipo de documento": no muestra credenciales', async () => {
+      fingirSwal();
+      fingirPost(() => ({ agregadas: [], rechazadas: [{ motivo: 'El número está registrado con otro tipo de documento. Verifique...' }] }));
+
+      await correr();
+
+      expect(aviso().title).toBe('Documento registrado con otro tipo');
+      expect(aviso().html).not.toContain('Contraseña');
+    });
+
+    // spyOn no deja espiar dos veces el mismo método en un `it`: se reemplaza la estrategia.
+    function fingirSwalOtraVez() {
+      modales = [];
+      const espia = jasmine.isSpy(Swal.fire) ? (Swal.fire as any) : spyOn(Swal, 'fire');
+      espia.and.callFake((opts: any) => { modales.push(opts); return Promise.resolve(DESCARTADO); });
+    }
+    function fingirPostOtraVez(responder: (url: string, body: any) => any) {
+      posts = [];
+      const http = TestBed.inject(HttpClient) as any;
+      const espia = jasmine.isSpy(http.post) ? http.post : spyOn(http, 'post');
+      espia.and.callFake((url: string, body: any) => { posts.push({ url, body }); return of(responder(url, body)); });
+    }
   });
 });
 

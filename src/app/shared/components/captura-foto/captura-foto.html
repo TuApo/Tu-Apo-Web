@@ -7,7 +7,7 @@
         <!-- EJEMPLO gráfico: cómo debe verse una foto tipo documento. -->
         <div class="ejemplo">
           <svg viewBox="0 0 300 400" role="img" aria-label="Ejemplo de foto tipo documento" preserveAspectRatio="xMidYMid meet">
-            <rect x="4" y="4" width="292" height="392" rx="12" fill="#eef2f7" stroke="#d3dbe6" stroke-width="2"/>
+            <rect x="4" y="4" width="292" height="392" rx="12" fill="#ffffff" stroke="#d3dbe6" stroke-width="2"/>
             <!-- Persona centrada, de frente, plano hombros -->
             <circle cx="150" cy="150" r="62" fill="#9db0c7"/>
             <path d="M 54 396 Q 150 268 246 396 Z" fill="#9db0c7"/>
@@ -23,7 +23,7 @@
     <div class="lado">
       <ul class="requisitos">
         <li><mat-icon>check</mat-icon> De frente, solo y del pecho hacia arriba</li>
-        <li><mat-icon>check</mat-icon> Fondo claro y parejo (una pared sirve)</li>
+        <li><mat-icon>check</mat-icon> Fondo claro (una pared sirve): el fondo se deja blanco solo</li>
         <li><mat-icon>check</mat-icon> Buena luz, sin sombras en la cara</li>
         <li><mat-icon>close</mat-icon> Sin gorra, gafas oscuras ni filtros</li>
       </ul>
@@ -66,7 +66,7 @@
         <video #video playsinline muted autoplay [class.espejo]="espejo"
           (loadedmetadata)="onVideoListo()"></video>
 
-        <!-- Guía 3:4 con óvalo: lo que queda dentro es lo que se recorta. -->
+        <!-- Guía 3:4 con óvalo para acomodarse; el recorte final lo hace la revisión, a la cara. -->
         <div class="guia" [style.aspect-ratio]="ratioFoto">
           <div class="ovalo"></div>
         </div>
@@ -93,6 +93,13 @@
       </button>
     </div>
   </div>
+}
+
+<!-- Revisión: recorte a la cara, fondo blanco y verificación por IA. Solo al
+     aceptarla se emite el archivo al formulario. -->
+@if (enRevision) {
+  <app-revision-foto [fuente]="enRevision" [cedula]="cedula"
+    (usar)="onFotoAceptada($event)" (repetir)="onRepetirRevision()" (cancelar)="onCancelarRevision()" />
 }
 
 <input #archivo type="file" accept="image/*" capture="user" hidden (change)="onArchivo($event)" />

@@ -7,58 +7,133 @@
         <h1>Datos actualizados</h1>
         <p class="ayuda">Guardamos los cambios. Gracias por mantener su información al día.</p>
         <button type="button" class="btn btn-sigue" (click)="volverAEditar()">Seguir editando</button>
+      } @else if (primeraParteTerminada) {
+        <!-- 25-nov-2026 (pedido del usuario): el formulario público termina aquí, al quedar listo
+             para la entrevista. El resto se llena en tesoro.tuapo.co (módulo Aspirante). -->
+        <h1>{{ MENSAJE_LISTO_ENTREVISTA }}</h1>
+        <p class="ayuda">
+          Con lo que respondió, la oficina ya puede llamarlo a entrevista.
+        </p>
+        <!-- Verde (`aviso-ok`): es un paso a seguir, no un error. -->
+        <div class="aviso aviso-ok" role="status">
+          <strong>Ahora termine su inscripción en nuestra plataforma.</strong>
+          <p>Entre con su usuario y contraseña y llene lo que falta (tallas, contactos de emergencia,
+            referencias y los demás datos). Si en el proceso de selección usted resulta elegido(a),
+            esos datos son necesarios para contratarlo(a).</p>
+        </div>
       } @else {
         <h1>¡Listo, quedó registrado!</h1>
         <p class="ayuda">
           Recibimos su formulario. Si continúa en el proceso, lo llamamos o le escribimos por WhatsApp.
         </p>
+      }
+      @if (!portal) {
+        @if (faltanParaEntrevista.length) {
+          <div class="aviso" role="status">
+            <strong>Para hacerle la entrevista nos falta {{ faltanParaEntrevista.join(', ') }}.</strong>
+            <p>Sin eso la oficina no puede entrevistarlo. Vuelva a este formulario, escriba
+              su documento en «¿Ya se registró antes?» y súbalo, o llévelo a la oficina.</p>
+          </div>
+        }
 
-        <!-- La cuenta ya se creó en "Tallas de dotación"; acá se repiten sus datos por si
-             la persona cerró aquel aviso sin leerlo. La clave se guarda cifrada: fuera de
-             esta sesión y del correo que se le mandó, no hay forma de volver a leerla. -->
+        <!-- La cuenta se crea al «Enviar» (20-nov-2026; antes, en "Evaluación ocupacional"). Este es el ÚNICO
+             lugar del formulario donde se muestran sus datos de acceso (pedido del usuario: no
+             revelarlos antes del envío). La clave se guarda cifrada: fuera de esta sesión y del
+             correo que se le mandó, no hay forma de volver a leerla. -->
         @if (cuenta) {
           <div class="credenciales">
+            <!-- 20-nov-2026 (pedido del usuario): con cuenta, el mensaje final invita a ENTRAR a la
+                 plataforma y VALIDAR sus datos (allí el aspirante cae en su propio formulario, el
+                 «modo aspirante»), con el enlace a la vista y, ahora sí, usuario y contraseña. -->
             <h2>
               @switch (cuenta.estado) {
-                @case ('nueva')   { Su cuenta quedó creada }
-                @case ('existia') { Usted ya tenía una cuenta }
+                @case ('nueva')   { {{ primeraParteTerminada ? 'Sus datos para entrar a la plataforma' : 'Revise sus datos en nuestra plataforma' }} }
+                @case ('existia') { {{ primeraParteTerminada ? 'Sus datos para entrar a la plataforma' : 'Revise sus datos en nuestra plataforma' }} }
+                @case ('ajena')   { No pudimos crear su cuenta }
                 @default          { Su formulario quedó enviado }
               }
             </h2>
 
-            @if (cuenta.estado === 'fallo') {
+            @if (cuenta.estado === 'ajena') {
+              <!-- El documento o el correo son de OTRA cuenta: no hay usuario que mostrar. -->
+              <p class="ayuda">Sus datos quedaron registrados. {{ cuenta.nota }}</p>
+            } @else if (cuenta.estado === 'fallo') {
               <!-- No se pudo hablar con el servidor de cuentas. Lo que importa —el
                    formulario— ya está guardado, así que se dice eso y no se inventa
                    una cuenta que quizá no existe. -->
-              <p class="ayuda">
-                Sus datos quedaron registrados. No pudimos terminar de crear su cuenta en este
-                momento; <b>inténtelo más tarde en tesoro.tuapo.co</b> entrando con su correo y
-                su número de documento. Si no lo deja entrar, pregunte en su oficina.
-              </p>
-            } @else {
-              <dl>
-                <div><dt>Usuario</dt><dd>{{ cuenta.usuario }}</dd></div>
-                @if (cuenta.estado === 'nueva') {
-                  <div><dt>Contraseña</dt><dd>{{ cuenta.clave }}</dd></div>
+              @if (cuenta.nota) {
+                <!-- La guarda de /register explicó por qué (403/503 REGISTRO_*, 2026-11-08). -->
+                <p class="ayuda">Sus datos quedaron registrados. {{ cuenta.nota }}</p>
+                @if (cuenta.codigoRegistro === 'REGISTRO_REQUIERE_CODIGO') {
+                  <button type="button" class="btn btn-sigue" (click)="confirmarCorreoParaCuenta(pasos.length - 1)">
+                    Confirmar mi correo y crear mi cuenta
+                  </button>
                 }
-              </dl>
-              @if (cuenta.estado === 'existia') {
-                <p class="ayuda">Entre con la contraseña que ya venía usando.</p>
               } @else {
                 <p class="ayuda">
-                  Entre con su correo y, como contraseña, su número de documento.
+                  Sus datos quedaron registrados. No pudimos terminar de crear su cuenta en este
+                  momento; <b>inténtelo más tarde en tesoro.tuapo.co</b> entrando con su correo y
+                  su número de documento. Si no lo deja entrar, pregunte en su oficina.
+                </p>
+              }
+            } @else {
+              @if (primeraParteTerminada) {
+                <p class="validar">
+                  <b>Ingrese y termine de llenar su formulario de inscripción.</b> Lo que ya respondió
+                  aquí lo va a encontrar allá; solo le falta completar el resto.
+                </p>
+              } @else {
+                <p class="validar">
+                  Ya puede ver en nuestra plataforma toda la información que nos dio.
+                  <b>Ingrese y valide que sus datos estén correctos.</b> Si algo está mal o le falta,
+                  puede corregirlo desde ahí.
+                </p>
+              }
+              <p class="plataforma-enlace">
+                Entre a <a href="https://tesoro.tuapo.co" target="_blank" rel="noopener">https://tesoro.tuapo.co</a> con:
+              </p>
+              <dl>
+                <!-- 25-nov-2026: en celular el correo se parte por la «@» (<wbr>), no a mitad de palabra. -->
+                @let arroba = cuenta.usuario.indexOf('@');
+                <div><dt>Usuario</dt><dd class="usuario">@if (arroba > 0) {{{ cuenta.usuario.slice(0, arroba) }}<wbr>{{ cuenta.usuario.slice(arroba) }}} @else {{{ cuenta.usuario }}}</dd></div>
+                @if (cuenta.estado === 'nueva' || cuenta.correoAgregado) {
+                  <div><dt>Contraseña <small>(solo la primera vez)</small></dt><dd>{{ cuenta.clave }}</dd></div>
+                } @else {
+                  <div><dt>Contraseña</dt><dd>La que ya venía usando</dd></div>
+                }
+              </dl>
+              @if (cuenta.estado === 'existia' && cuenta.correoAgregado) {
+                <p class="ayuda">
+                  Usted ya tenía una cuenta: le agregamos este correo y con él la contraseña es su
+                  número de documento solo la primera vez: le pediremos crear una contraseña suya.
+                  Con su documento sigue entrando con la contraseña de siempre.
+                </p>
+              } @else if (cuenta.estado === 'existia') {
+                <p class="ayuda">Usted ya tenía una cuenta con nosotros: entre con la contraseña de siempre.</p>
+                @if (cuenta.nota) { <p class="ayuda">{{ cuenta.nota }}</p> }
+              } @else {
+                <p class="ayuda">
                   <b>La primera vez que entre le vamos a pedir que cree una contraseña suya</b>,
                   porque la que le dimos la puede saber cualquiera que conozca su cédula.
+                  Después de crearla, <b>su cédula ya no sirve como contraseña</b>: entre siempre con la nueva.
+                  También le mandamos estos datos a su correo.
                 </p>
-                <p class="ayuda">También le mandamos estos datos a su correo.</p>
               }
             }
 
             <a class="btn btn-sigue" href="https://tesoro.tuapo.co" target="_blank" rel="noopener">
-              Entrar a mi cuenta
+              @if ((cuenta.estado === 'nueva' || cuenta.estado === 'existia') && primeraParteTerminada) {
+                Entrar y terminar mi inscripción
+              } @else if (cuenta.estado === 'nueva' || cuenta.estado === 'existia') {
+                Ingresar y validar mis datos
+              } @else {
+                Ir a tesoro.tuapo.co
+              }
             </a>
-            <p class="ayuda">tesoro.tuapo.co</p>
           </div>
+        } @else if (creandoCuenta) {
+          <!-- 20-nov-2026: la cuenta se crea al enviar; mientras responde el servidor. -->
+          <p class="ayuda">Estamos creando su cuenta de acceso…</p>
         }
         <p class="ayuda">Ya puede cerrar esta página.</p>
       }
@@ -90,6 +165,39 @@
         </p>
       </div>
     </div>
+  } @else if (mostrarBienvenida) {
+    <!-- ══ Portada de bienvenida (20-nov-2026) ══
+         No es un paso del esquema: ver `bienvenida` en el componente. -->
+    <header class="barra">
+      <div class="barra-in">
+        @if (logos.length) {
+          <span class="marca-logos">
+            @for (l of logos; track l.src) { <img [src]="l.src" [alt]="l.alt" /> }
+          </span>
+        } @else {
+          <span class="marca">{{ empresaNombre }}</span>
+        }
+      </div>
+    </header>
+    <div class="shell">
+      <div class="tarjeta bienvenida">
+        <h1>¡Bienvenido(a)!</h1>
+        <p class="bienvenida-lead">Gracias por su interés en trabajar con nosotros.</p>
+        <p class="bienvenida-clave">
+          Llenar este formulario es la primera etapa del proceso: <strong>solo así lo podemos llamar a entrevista</strong>.
+          Cuando termine la primera parte (sus datos personales, de contacto, de familia, estudios,
+          experiencia y una breve evaluación) le avisamos que ya está listo para su entrevista.
+        </p>
+        <ul class="bienvenida-lista">
+          <li>Tenga a mano su documento de identidad y su celular.</li>
+          <li>Escriba sus datos tal como aparecen en su documento.</li>
+          <li>El resto del formulario lo puede completar ahora o después: sus respuestas se guardan solas.</li>
+        </ul>
+        <!-- 24-nov-2026 (pedido del usuario): sin «Continuar con un código»; quien ya se registró lo
+             retoma en el paso «¿Ya se registró antes?». -->
+        <button type="button" class="btn btn-sigue" (click)="comenzar()">Comenzar</button>
+      </div>
+    </div>
   } @else {
 
   <header class="barra">
@@ -104,25 +212,17 @@
         <span class="marca">{{ empresaNombre }}</span>
       }
       <span class="barra-acciones">
-        @if (estadoServidor) {
+        <!-- 20-nov-2026 (pedido del usuario): sin «No se guardó: …». El correo ya no impide guardar
+             (va sin él) y el dato repetido no es falta de conexión: ahí la píldora no sale. -->
+        @if (estadoServidor && !(estadoServidor === 'error' && avisoConflicto)) {
           <span class="pill servidor" [class.error]="estadoServidor === 'error'">
             {{ estadoServidor === 'guardando' ? 'Guardando…'
              : estadoServidor === 'guardado' ? 'Guardado en su ficha'
-             : 'Sin conexión — guardado en este equipo' }}
+             : 'Sin conexión — no cierre esta página' }}
           </span>
-        } @else {
-          <span class="pill" [class.visible]="guardadoVisible">Guardado</span>
         }
-        <!-- Dos rótulos por botón: el largo explica, el corto cabe al lado del logo en un
-             celular. Se cambian por CSS, no por código: es una decisión de espacio. -->
-        <button type="button" class="btn-retomar" (click)="retomar()">
-          <span class="rotulo-largo">Retomar mi formulario</span>
-          <span class="rotulo-corto">Retomar</span>
-        </button>
-        <button type="button" class="btn-retomar" (click)="entrarConCodigo()">
-          <span class="rotulo-largo">Entrar con un código</span>
-          <span class="rotulo-corto">Con código</span>
-        </button>
+        <!-- «Entrar con un código» de la barra se quitó el 24-nov-2026 (pedido del usuario). Se retoma
+             en el paso «¿Ya se registró antes?»; el portal «Mis datos» conserva su botón de entrada. -->
       </span>
     </div>
     <div class="riel-marco">
@@ -135,14 +235,23 @@
       (pointercancel)="rielSoltar(riel)"
       (pointerleave)="rielSoltar(riel)">
       @for (p of pasos; track p.clave; let i = $index) {
+        <!-- 18-nov-2026: la foto y el documento solo llevan ✓ si están SUBIDOS a la ficha; si se
+             pasó por el paso sin subirlos, la bolita dice «!» (`bolitaPaso`). -->
+        @let sinArchivo = i < maxPasoVisto && i !== pasoActual && pasoSinArchivo(i);
+        <!-- 20-nov-2026: las secciones de la segunda parte que no aplican (sin pareja, sin hijos…) no salen. -->
+        <!-- 25-nov-2026: fuera del portal la barra acaba en la primera parte (`enRecorrido`). -->
+        @if (pasoAplica(i) && enRecorrido(i)) {
         <button type="button" class="paso-chip"
           [class.activo]="i === pasoActual"
-          [class.hecho]="i < maxPasoVisto && i !== pasoActual"
+          [class.hecho]="i < maxPasoVisto && i !== pasoActual && !sinArchivo"
+          [class.falta]="sinArchivo"
+          [attr.title]="sinArchivo ? 'Falta subirlo' : null"
           [disabled]="i > maxPasoVisto"
           (click)="rielArrastro() || irA(i)">
-          <span class="bolita">{{ i < maxPasoVisto && i !== pasoActual ? '✓' : i + 1 }}</span>
+          <span class="bolita">{{ bolitaPaso(i) }}</span>
           <span>{{ p.titulo }}</span>
         </button>
+        }
       }
     </nav>
     <button type="button" class="riel-flecha der" aria-label="Ver pasos siguientes"
@@ -153,19 +262,45 @@
 
   @if (camaraDe) {
     <div class="camara">
-      <video id="video-captura" playsinline muted autoplay></video>
+      <video id="video-captura" playsinline muted autoplay [class.espejo]="espejoCamara"></video>
       <!-- El marco no es decorativo: es EXACTAMENTE la región que se recorta al capturar. -->
-      <div class="camara-guia" [class.rostro]="capturaActual()?.guia === 'rostro'"></div>
+      <div class="camara-guia" [class.rostro]="capturaActual()?.guia === 'rostro'"
+           [class.doc]="capturaActual()?.guia === 'documento'" [class.ok]="encuadreOk"></div>
       <p class="camara-ayuda">{{ capturaActual()?.ayuda }}</p>
+      <!-- Documento: dice qué falta para que la cédula encaje; "Capturar" espera a que encaje. -->
+      @if (avisoCamara) {
+        <p class="camara-encuadre error" role="alert">{{ avisoCamara }}</p>
+      } @else if (avisoEncuadre) {
+        <p class="camara-encuadre" [class.ok]="encuadreOk" aria-live="polite">{{ avisoEncuadre }}</p>
+      }
       <div class="camara-botones">
         <button type="button" class="btn btn-atras" (click)="cerrarCamara()">Cancelar</button>
-        <button type="button" class="btn btn-sigue" (click)="tomarFoto()">Capturar</button>
+        <button type="button" class="btn btn-sigue" (click)="tomarFoto()" [disabled]="!puedeCapturar()">Capturar</button>
       </div>
     </div>
   }
 
+  <!-- Foto de perfil: recorte a la cara, fondo blanco y verificación por IA. Solo al
+       aceptarla entra a `imagenes` (y con eso se habilita seguir). -->
+  @if (revisionFoto) {
+    <app-revision-foto [fuente]="revisionFoto" [cedula]="cedulaFoto" acento="#0f5e15"
+      (usar)="onFotoRevisada($event)" (repetir)="onRepetirFoto()" (cancelar)="onCancelarFoto()" />
+  }
+
   <div class="shell">
     <div class="tarjeta">
+
+      <!-- 20-nov-2026 (pedido del usuario): se quitaron los dos recuadros «No pudimos guardar sus
+           respuestas» (correo confirmado y dato repetido). Ver `upsertEnCola`. -->
+
+      <!-- Listas que no llegaron tras los reintentos automáticos (20-nov-2026). -->
+      @if (listasFallaron) {
+        <div class="aviso" role="alert">
+          <strong>No pudimos cargar las opciones de las listas.</strong>
+          <p>Sin ellas no se pueden responder algunas preguntas. Revise su conexión y pulse «Reintentar».</p>
+          <button type="button" class="enlace" (click)="reintentarListas()">Reintentar</button>
+        </div>
+      }
 
       @if (problemas.length) {
         <div class="aviso" role="alert">
@@ -178,33 +313,30 @@
         <div class="bandera">
           <span class="bandera-ok">✓</span>
           <div>
-            <b>Ya podemos llevarlo a contratación.</b>
-            <p>Con lo que respondió hasta la experiencia laboral es suficiente para empezar su
-              proceso. Lo que sigue nos ayuda a ubicarlo mejor, y sus respuestas quedan
-              guardadas cada vez que avanza: puede terminar después, incluso desde otro
-              teléfono.</p>
+            <!-- 20-nov-2026: texto pedido por Selección al completar la primera fase. -->
+            <b>{{ MENSAJE_LISTO_ENTREVISTA }}</b>
+            <p>La oficina ya puede llamarlo a entrevista. <b>Termine de llenar el formulario:</b> si
+              resulta elegido(a), sin estos datos no podremos contratarlo(a). Completarlos no garantiza
+              la contratación, pero evita demoras. Sus respuestas se guardan cada vez que avanza.</p>
           </div>
         </div>
       }
 
-      <!-- La cuenta se crea al llegar a "Tallas de dotación". El diálogo con los datos de
-           acceso sale una sola vez; esta bandera los deja a la vista mientras la persona
-           sigue llenando, para que no dependa de haberlo leído antes de cerrarlo. -->
-      @if (cuenta && cuenta.estado !== 'fallo') {
-        <div class="bandera">
-          <span class="bandera-ok">✓</span>
-          <div>
-            <b>{{ cuenta.estado === 'nueva' ? 'Su cuenta ya está creada.' : 'Usted ya tenía una cuenta.' }}</b>
-            <p>
-              Entre a <b>tesoro.tuapo.co</b> con el usuario <b>{{ cuenta.usuario }}</b>@if (cuenta.estado === 'nueva') {
-                y la contraseña <b>{{ cuenta.clave }}</b>. También le mandamos estos datos a su correo.
-              } @else {
-                y la contraseña que ya venía usando.
-              }
-            </p>
-          </div>
+      <!-- 12-nov-2026: la Entrevista no se abre sin cédula + foto (ms-hr IdentidadRequisitos),
+           pero en el formulario son opcionales. Se le dice qué falta antes de que llegue a la oficina. -->
+      @if (listoParaContratacion && !portal && faltanParaEntrevista.length) {
+        <div class="aviso" role="status">
+          <strong>Para hacerle la entrevista nos falta {{ faltanParaEntrevista.join(', ') }}.</strong>
+          <p>Sin eso la oficina no puede entrevistarlo. Súbalo cuando lo tenga a mano: vuelva a este
+            formulario y escriba su documento en «¿Ya se registró antes?»: le enviamos un código al correo.</p>
+          <button type="button" class="enlace" (click)="irAFaltantesEntrevista()">Subirlo ahora</button>
         </div>
       }
+
+      <!-- 20-nov-2026 (pedido del usuario): aquí había un recuadro con el usuario y la contraseña
+           de tesoro.tuapo.co desde que se creaba la cuenta (al llegar a Evaluación). La cuenta se
+           sigue creando en ese momento, pero sus datos de acceso solo se muestran en la pantalla
+           final, tras «Enviar» (bloque `enviado` al principio de esta plantilla). -->
 
       @let paso = pasos[pasoActual];
       <h1 class="titulo-paso">{{ paso.titulo }}</h1>
@@ -259,19 +391,35 @@
             <div class="bandera bandera-aviso">
               <span class="bandera-ok">!</span>
               <div>
-                <b>Ya está registrado con nosotros.</b>
+                <b>{{ idMotivo === 'ambiguo' ? 'Ese correo ya está registrado con nosotros.' : 'Ya está registrado con nosotros.' }}</b>
+                @if (idInvitacion) { <p><b>{{ idInvitacion }}</b></p> }
                 <p>{{ idAviso }}</p>
               </div>
             </div>
+            @if (idMotivo === 'ambiguo') {
+              <div class="campo completo">
+                <label class="etiqueta" for="id-doc-aviso">Su número de documento</label>
+                <input id="id-doc-aviso" class="control" type="tel" inputmode="numeric" maxlength="15"
+                       [(ngModel)]="idDoc" [ngModelOptions]="{standalone: true}"
+                       (keydown.enter)="continuar()" />
+              </div>
+              @if (idError) { <p class="error-campo">{{ idError }}</p> }
+            }
             <div class="id-acciones">
+              @if (idMotivo === 'ambiguo') {
+                <button type="button" class="btn btn-sigue" [disabled]="idOcupado || !idDoc.trim()"
+                        (click)="continuar()">
+                  {{ idOcupado ? 'Enviando…' : 'Enviarme el código' }}
+                </button>
+              }
               @if (idMotivo === 'limite') {
                 <button type="button" class="btn btn-sigue" (click)="irAlCodigo()">
                   Escribir el código que recibí
                 </button>
               }
               <button type="button" class="btn"
-                      [class.btn-sigue]="idMotivo !== 'limite'"
-                      [class.btn-atras]="idMotivo === 'limite'"
+                      [class.btn-sigue]="idMotivo !== 'limite' && idMotivo !== 'ambiguo'"
+                      [class.btn-atras]="idMotivo === 'limite' || idMotivo === 'ambiguo'"
                       (click)="continuarSinCodigo()">
                 Seguir llenando el formulario
               </button>
@@ -286,6 +434,7 @@
               <span class="bandera-ok">✓</span>
               <div>
                 <b>Ya está registrado con nosotros.</b>
+                @if (idInvitacion) { <p><b>{{ idInvitacion }}</b></p> }
                 <p>{{ idAviso || 'Le enviamos un código de 6 dígitos a su correo registrado.' }}
                   Escríbalo aquí y traemos sus datos para que no los teclee otra vez.</p>
                 <p>Si ése no es su correo o ya no lo usa, siga llenando el formulario y lo
@@ -294,6 +443,7 @@
             </div>
             <div class="campo completo">
               <label class="etiqueta" for="id-cod">Código</label>
+              <p class="ayuda">{{ AYUDA_ULTIMO_CODIGO }}</p>
               <input id="id-cod" class="control" type="tel" inputmode="numeric" maxlength="6"
                      placeholder="000000"
                      [(ngModel)]="idCodigo" [ngModelOptions]="{standalone: true}" />
@@ -307,6 +457,16 @@
                 Lleno todo de nuevo
               </button>
             </div>
+            <p class="ayuda espera-reenvio">
+              @if (esperaAcceso > 0) {
+                El correo puede tardar hasta un minuto en llegar. Podrá pedir otro código en
+                <b>{{ formatoEspera(esperaAcceso) }}</b>.
+              } @else {
+                <button type="button" class="enlace" [disabled]="idOcupado" (click)="reenviarCodigoAcceso()">
+                  ¿No le llegó? Enviarme otro código
+                </button>
+              }
+            </p>
             <p class="ayuda">
               <button type="button" class="enlace" (click)="volverAPreguntar()">
                 Cambiar el documento o el correo
@@ -417,20 +577,28 @@
                     </select>
 
                     @if (parteDir(c.name).via && !viaSinNumero(c.name)) {
-                      <input class="control dir-n" inputmode="numeric" placeholder="5"
-                        aria-label="Número de la vía"
+                      <!-- 24-nov: los números llevan letra y «BIS» (12A, 12 BIS A, 50 SUR): teclado
+                           de texto, en mayúsculas; al salir quedan en su forma canónica. -->
+                      <input class="control dir-n dir-n-largo" inputmode="text" autocapitalize="characters"
+                        autocomplete="off" autocorrect="off" spellcheck="false" maxlength="18" placeholder="12A"
+                        aria-label="Número de la vía (con letra o BIS si la tiene)"
+                        [class.malo]="errorNumerosDireccion(c.name)"
                         [(ngModel)]="parteDir(c.name).num1" [ngModelOptions]="{standalone:true}"
-                        (input)="alCambiarDireccion(c.name)" />
+                        (input)="alCambiarDireccion(c.name)" (blur)="alSalirNumeroDir(c.name, 'num1')" />
                       <span class="dir-sep">#</span>
-                      <input class="control dir-n" inputmode="numeric" placeholder="12"
-                        aria-label="Número de la placa"
+                      <input class="control dir-n dir-n-largo" inputmode="text" autocapitalize="characters"
+                        autocomplete="off" autocorrect="off" spellcheck="false" maxlength="14" placeholder="5B"
+                        aria-label="Número de la placa (con letra o BIS si la tiene)"
+                        [class.malo]="errorNumerosDireccion(c.name)"
                         [(ngModel)]="parteDir(c.name).num2" [ngModelOptions]="{standalone:true}"
-                        (input)="alCambiarDireccion(c.name)" />
+                        (input)="alCambiarDireccion(c.name)" (blur)="alSalirNumeroDir(c.name, 'num2')" />
                       <span class="dir-sep">-</span>
-                      <input class="control dir-n" inputmode="numeric" placeholder="30"
+                      <input class="control dir-n" inputmode="text" autocapitalize="characters"
+                        autocomplete="off" autocorrect="off" spellcheck="false" maxlength="5" placeholder="30"
                         aria-label="Complemento de la placa"
+                        [class.malo]="errorNumerosDireccion(c.name)"
                         [(ngModel)]="parteDir(c.name).num3" [ngModelOptions]="{standalone:true}"
-                        (input)="alCambiarDireccion(c.name)" />
+                        (input)="alCambiarDireccion(c.name)" (blur)="alSalirNumeroDir(c.name, 'num3')" />
                       <input class="control dir-comp" placeholder="Casa 2, apto 301, torre B…"
                         aria-label="Casa, apartamento o interior"
                         [(ngModel)]="parteDir(c.name).comp" [ngModelOptions]="{standalone:true}"
@@ -443,6 +611,9 @@
                         (input)="alCambiarDireccion(c.name)" />
                     }
                   </div>
+                  @if (errorNumerosDireccion(c.name)) {
+                    <p class="error-campo" role="alert">{{ errorNumerosDireccion(c.name) }}</p>
+                  }
                   @if (form.get(c.name)?.value) {
                     <p class="dir-vista">Queda así: <b>{{ form.get(c.name)?.value }}</b></p>
                   }
@@ -484,15 +655,17 @@
         </div>
 
         <!-- ══ Hijos ══ -->
-        @if (paso.especial === 'hijos' && hijos.length) {
+        <!-- 20-nov-2026: el bloque de cada hijo sale en «Hijos» (primera parte: la fecha de nacimiento)
+             y en «Datos de sus hijos» (segunda parte: el resto). `mostrarHijo` decide qué va en cada uno. -->
+        @if ((paso.especial === 'hijos' || paso.especial === 'hijosDetalle') && hijos.length) {
           @if (avisoSoporte) { <div class="aviso" role="alert">{{ avisoSoporte }}</div> }
           <div formArrayName="hijos">
             @for (g of hijos.controls; track $index; let i = $index) {
               <fieldset class="bloque" [formGroupName]="i">
-                <legend>Hijo {{ i + 1 }}</legend>
+                <legend>Hijo {{ i + 1 }}@if (paso.especial === 'hijosDetalle' && edadHijo(i) !== null) { · {{ edadHijo(i) }} años }</legend>
                 <div class="rejilla">
                   @for (c of camposHijo; track c.name) {
-                    @if (visibleHijo(c, i)) {
+                    @if (mostrarHijo(c, i, paso)) {
                     <div class="campo" [class.completo]="c.ancho === 'completo'">
                       <label class="etiqueta">
                         {{ c.label }} @if (c.req) { <span class="req">*</span> }
@@ -517,11 +690,22 @@
                             </div>
                           }
                         </div>
+                        <!-- 24-nov-2026: «¿qué documento tiene su hijo?» (solo tipoDocHijo trae ayuda). -->
+                        @if (c.ayuda) { <p class="ayuda">{{ c.ayuda }}</p> }
                       }
                       @if (c.tipo === 'texto' || c.tipo === 'tel') {
                         <input class="control" [formControlName]="c.name" type="text"
-                          [attr.inputmode]="c.tipo === 'tel' ? 'numeric' : null"
-                          [attr.maxlength]="c.maxlength || null" />
+                          [attr.inputmode]="c.name === 'docIdentidadHijo' ? inputmodeDocHijo(i) : c.tipo === 'tel' ? 'numeric' : null"
+                          [attr.maxlength]="c.maxlength || null"
+                          [class.malo]="c.name === 'docIdentidadHijo' && (docHijoRepetidoCon(i) !== null || docHijoProblema(i) !== null)" />
+                        <!-- 20-nov-2026: dos hijos con el mismo documento no se pueden guardar. -->
+                        @if (c.name === 'docIdentidadHijo' && docHijoRepetidoCon(i) !== null) {
+                          <p class="error-campo">Es el mismo documento del hijo {{ docHijoRepetidoCon(i) }}. Cada hijo lleva el suyo.</p>
+                        }
+                        <!-- 24-nov-2026: el número según el tipo de documento elegido. -->
+                        @if (c.name === 'docIdentidadHijo' && docHijoProblema(i) !== null) {
+                          <p class="error-campo">{{ docHijoProblema(i) }}</p>
+                        }
                       }
                       @if (c.tipo === 'fecha3') {
                         <input class="control" [formControlName]="c.name" type="date" />
@@ -535,7 +719,9 @@
                   }
                 </div>
 
-                <!-- RF-048: soporte documental del hijo. Opcional: no bloquea el envío. -->
+                <!-- RF-048: soporte documental del hijo. Opcional: no bloquea el envío.
+                     20-nov-2026: va con el resto del detalle del hijo, en «Datos de sus hijos». -->
+                @if (paso.especial === 'hijosDetalle') {
                 <div class="soporte">
                   <span class="soporte-tit">Soporte del documento (opcional)</span>
                   <p class="ayuda">
@@ -554,12 +740,101 @@
                   </div>
                   @if (soportesHijo[i]) { <p class="ok-campo">✓ {{ soportesHijo[i].nombre }}</p> }
                 </div>
+                }
               </fieldset>
             }
           </div>
         }
 
-        <!-- ══ RF-020: la cédula, en su propio paso y bloqueando el avance ══ -->
+        <!-- ══ Confirmar el correo (obligatorio, 2026-11-04) ══
+             El código sale solo al llegar al paso. El botón del correo también vale: el
+             formulario lo detecta solo, sin que tenga que volver a escribir nada. -->
+        @if (paso.especial === 'correo') {
+          @if (correoConfirmado) {
+            <div class="bandera">
+              <span class="bandera-ok">✓</span>
+              <div>
+                <b>Correo confirmado.</b>
+                <p>{{ correoActual }} es suyo. Ahí le llegarán la citación y sus datos de acceso.</p>
+              </div>
+            </div>
+          } @else {
+            <div class="bandera bandera-aviso">
+              <span class="bandera-ok">&#64;</span>
+              <div>
+                <b>{{ correoActual || 'Sin correo' }}</b>
+                <p>{{ compMensaje || (compOcupado ? 'Enviando el código…' : 'Pulse «Enviar código» y revise su correo.') }}</p>
+              </div>
+            </div>
+            @if (compPideFecha && !comp) {
+              <!-- 2026-12-01: la cédula tiene otro correo confirmado; con la fecha se cambia por este. -->
+              <div class="campo completo">
+                <span class="etiqueta">Fecha de expedición de su documento <b class="req">*</b></span>
+                <div class="trio">
+                  <select class="control" aria-label="Día" [(ngModel)]="parte('fechaExpedicionCC').d"
+                    [ngModelOptions]="{standalone:true}" (change)="alCambiarFecha('fechaExpedicionCC')">
+                    <option value="">Día</option>
+                    @for (d of dias(); track d) { <option [value]="d">{{ d }}</option> }
+                  </select>
+                  <select class="control" aria-label="Mes" [(ngModel)]="parte('fechaExpedicionCC').m"
+                    [ngModelOptions]="{standalone:true}" (change)="alCambiarFecha('fechaExpedicionCC')">
+                    <option value="">Mes</option>
+                    @for (m of MESES; track m; let i = $index) { <option [value]="i + 1">{{ m }}</option> }
+                  </select>
+                  <select class="control" aria-label="Año" [(ngModel)]="parte('fechaExpedicionCC').a"
+                    [ngModelOptions]="{standalone:true}" (change)="alCambiarFecha('fechaExpedicionCC')">
+                    <option value="">Año</option>
+                    @for (a of anios('fechaExpedicionCC'); track a) { <option [value]="a">{{ a }}</option> }
+                  </select>
+                </div>
+                <p class="ayuda">Está en su documento de identidad.</p>
+                <p class="ayuda">
+                  <button type="button" class="enlace" [disabled]="compOcupado" (click)="seguirSinCambiarCorreo()">
+                    No tengo la fecha o no coincide: seguir sin cambiar el correo de mi registro
+                  </button>
+                  <br />Le enviaremos un código a este correo para que pueda seguir; el cambio en su registro lo
+                  hace la oficina.
+                </p>
+              </div>
+            }
+            @if (comp) {
+              <div class="campo completo">
+                <label class="etiqueta" for="comp-cod">Código que le llegó al correo <b class="req">*</b></label>
+                <input id="comp-cod" class="control" type="tel" inputmode="numeric" maxlength="6"
+                       autocomplete="one-time-code" placeholder="000000"
+                       [(ngModel)]="compCodigo" [ngModelOptions]="{standalone: true}"
+                       (keyup.enter)="verificarCodigoCorreo(true)" />
+                <p class="ayuda">También puede pulsar «Confirmar mi correo» dentro del mensaje: esta pantalla se
+                  actualiza sola.</p>
+              </div>
+            }
+            <div class="id-acciones">
+              @if (comp) {
+                <button type="button" class="btn btn-sigue" [disabled]="compOcupado"
+                        (click)="verificarCodigoCorreo(true)">
+                  {{ compOcupado ? 'Comprobando…' : 'Confirmar código' }}
+                </button>
+              }
+              <button type="button" class="btn" [class.btn-sigue]="!comp" [class.btn-atras]="!!comp"
+                      [disabled]="compOcupado || (!!comp && esperaCorreo > 0)" (click)="enviarCodigoCorreo()">
+                {{ comp ? (esperaCorreo > 0 ? 'Reenviar en ' + formatoEspera(esperaCorreo) : 'Reenviar código')
+                   : (compPideFecha ? 'Enviar código al correo nuevo' : 'Enviar código') }}
+              </button>
+            </div>
+            @if (comp && esperaCorreo > 0) {
+              <p class="ayuda espera-reenvio">El correo puede tardar hasta un minuto en llegar. Podrá pedir otro
+                código en <b>{{ formatoEspera(esperaCorreo) }}</b>.</p>
+            }
+            <p class="ayuda">
+              <button type="button" class="enlace" (click)="cambiarCorreo()">
+                ¿El correo está mal escrito? Corríjalo
+              </button>
+            </p>
+          }
+          @if (compError) { <p class="error-campo">{{ compError }}</p> }
+        }
+
+        <!-- ══ RF-020: la cédula, en su propio paso (opcional desde 2026-11-04) ══ -->
         @if (paso.especial === 'identidad') {
           @if (avisoCamara) { <div class="aviso" role="alert">{{ avisoCamara }}</div> }
           <p class="ayuda">
@@ -567,10 +842,12 @@
             así que si tiene que salir a medio formulario, no lo pierde.
           </p>
           @for (c of capturasDe('identidad'); track c.clave) {
-            <div class="captura" [class.lista]="imagenes[c.clave]">
+            <div class="captura" [class.lista]="imagenes[c.clave] || enFichaSinVista[c.clave]">
               <div class="captura-vista">
                 @if (imagenes[c.clave]) {
                   <img [src]="imagenes[c.clave]" alt="" />
+                } @else if (enFichaSinVista[c.clave]) {
+                  <span class="captura-icono en-ficha" aria-hidden="true">✓</span>
                 } @else {
                   <span class="captura-icono">{{ c.icono }}</span>
                 }
@@ -581,7 +858,7 @@
                 <div class="captura-botones">
                   <!-- Las dos vías, siempre: tomarla o subir la que ya tiene. -->
                   <button type="button" class="btn-captura" (click)="abrirCamara(c)">
-                    {{ imagenes[c.clave] ? 'Volver a tomar' : 'Tomar foto' }}
+                    {{ imagenes[c.clave] || enFichaSinVista[c.clave] ? 'Volver a tomar' : 'Tomar foto' }}
                   </button>
                   <label class="btn-captura secundario">
                     Subir archivo
@@ -593,22 +870,35 @@
                   }
                 </div>
                 <!-- RF-021: la imagen se guarda en el momento, no al enviar. -->
-                @if (estadoImagen[c.clave] === 'subiendo') { <p class="ayuda">Guardando la imagen…</p> }
-                @if (estadoImagen[c.clave] === 'guardado') { <p class="ok-campo">✓ Guardada. Ya queda en su ficha aunque no termine hoy.</p> }
+                @if (estadoImagen[c.clave] === 'subiendo') { <p class="ayuda">Revisando y guardando la foto… (unos segundos)</p> }
+                @if (enFichaSinVista[c.clave]) { <p class="ok-campo">✓ {{ enFichaSinVista[c.clave] }}</p> }
+                @else if (estadoImagen[c.clave] === 'guardado') { <p class="ok-campo">✓ Guardada. Ya queda en su ficha aunque no termine hoy.@if (nombreGuardado[c.clave]) { ({{ nombreGuardado[c.clave] }}) }</p> }
                 @if (estadoImagen[c.clave] === 'error') { <p class="aviso-campo">No se pudo guardar todavía; se reintenta al enviar.</p> }
               </div>
             </div>
           }
+          <!-- 18-nov-2026: si la oficina la escaneó (tesoro.tuapo.co/escaner-documento), aparece aquí. -->
+          <div class="refrescar-ficha">
+            <span>¿Se lo escanearon en la oficina?</span>
+            <button type="button" class="enlace" [disabled]="refrescandoArchivos === 'identidad'"
+              (click)="refrescarArchivos('identidad', true)">
+              {{ refrescandoArchivos === 'identidad' ? 'Buscando en su ficha…' : 'Actualizar' }}
+            </button>
+            @if (avisoArchivos['identidad']) { <p class="ayuda" role="status">{{ avisoArchivos['identidad'] }}</p> }
+          </div>
         }
 
-        <!-- ══ Foto de perfil y hoja de vida ══ -->
-        @if (paso.especial === 'documentos') {
+        <!-- ══ Foto de perfil (tras el número de documento) y hoja de vida (al cierre) ══
+             Misma tarjeta para las dos: cambia el paso, no la forma de capturar. -->
+        @if (paso.especial === 'foto' || paso.especial === 'documentos') {
           @if (avisoCamara) { <div class="aviso" role="alert">{{ avisoCamara }}</div> }
-          @for (c of capturasDe('final'); track c.clave) {
-            <div class="captura" [class.lista]="imagenes[c.clave]">
+          @for (c of capturasDelPaso(paso); track c.clave) {
+            <div class="captura" [class.lista]="imagenes[c.clave] || enFichaSinVista[c.clave]">
               <div class="captura-vista">
                 @if (imagenes[c.clave]) {
                   <img [src]="imagenes[c.clave]" alt="" />
+                } @else if (enFichaSinVista[c.clave]) {
+                  <span class="captura-icono en-ficha" aria-hidden="true">✓</span>
                 } @else {
                   <span class="captura-icono">{{ c.icono }}</span>
                 }
@@ -656,7 +946,7 @@
                 <div class="captura-botones">
                   <!-- Las dos vías, siempre: tomarla o subir la que ya tiene. -->
                   <button type="button" class="btn-captura" (click)="abrirCamara(c)">
-                    {{ imagenes[c.clave] ? 'Volver a tomar' : 'Tomar foto' }}
+                    {{ imagenes[c.clave] || enFichaSinVista[c.clave] ? 'Volver a tomar' : 'Tomar foto' }}
                   </button>
                   <label class="btn-captura secundario">
                     Subir archivo
@@ -669,9 +959,21 @@
                 </div>
                 <!-- RF-021: la imagen se guarda en el momento, no al enviar. -->
                 @if (estadoImagen[c.clave] === 'subiendo') { <p class="ayuda">Guardando la imagen…</p> }
-                @if (estadoImagen[c.clave] === 'guardado') { <p class="ok-campo">✓ Guardada. Ya queda en su ficha aunque no termine hoy.</p> }
+                @if (enFichaSinVista[c.clave]) { <p class="ok-campo">✓ {{ enFichaSinVista[c.clave] }}</p> }
+                @else if (estadoImagen[c.clave] === 'guardado') { <p class="ok-campo">✓ Guardada. Ya queda en su ficha aunque no termine hoy.@if (nombreGuardado[c.clave]) { ({{ nombreGuardado[c.clave] }}) }</p> }
                 @if (estadoImagen[c.clave] === 'error') { <p class="aviso-campo">No se pudo guardar todavía; se reintenta al enviar.</p> }
               </div>
+            </div>
+          }
+          @if (paso.especial === 'foto') {
+            <!-- 18-nov-2026: si la oficina se la tomó (tesoro.tuapo.co/escaner-documento), aparece aquí. -->
+            <div class="refrescar-ficha">
+              <span>¿Se la tomaron en la oficina?</span>
+              <button type="button" class="enlace" [disabled]="refrescandoArchivos === 'foto'"
+                (click)="refrescarArchivos('foto', true)">
+                {{ refrescandoArchivos === 'foto' ? 'Buscando en su ficha…' : 'Actualizar' }}
+              </button>
+              @if (avisoArchivos['foto']) { <p class="ayuda" role="status">{{ avisoArchivos['foto'] }}</p> }
             </div>
           }
         }

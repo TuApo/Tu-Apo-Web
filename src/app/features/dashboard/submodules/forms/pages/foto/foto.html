@@ -225,7 +225,8 @@
                 <mat-icon>replay</mat-icon> Repetir
               </button>
             }
-            @if (capturedPhotoBase64) {
+            <!-- Tras la revisión la foto se sube sola; el botón queda para reintentar si falló. -->
+            @if (capturedPhotoBase64 && !fotoSaved) {
               <button type="button" mat-flat-button class="v-btn-accent" (click)="guardarFoto()" [disabled]="saving">
                 @if (!saving) {
                   <mat-icon>save_alt</mat-icon>
@@ -244,3 +245,9 @@
 
   </main>
 </div>
+
+<!-- Revisión: recorte a la cara, fondo blanco y verificación por IA. Al aceptarla se sube. -->
+@if (enRevision) {
+  <app-revision-foto [fuente]="enRevision" [cedula]="form.value.numeroCedula" acento="#21263C"
+    (usar)="onFotoRevisada($event)" (repetir)="onRepetirRevision()" (cancelar)="onCancelarRevision()" />
+}

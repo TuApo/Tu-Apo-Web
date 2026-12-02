@@ -41,6 +41,8 @@ import Swal from 'sweetalert2';
 import { firstValueFrom, map, Observable, startWith } from 'rxjs';
 
 import { SharedModule } from '../../../../../../shared/shared-module';
+import { OficinasSeleccionService } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.service';
+import { OpcionesOficina } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.util';
 import { LoginS } from '../../../../../auth/service/login-s';
 
 import colombia from '../../../../../../data/colombia.json';
@@ -260,31 +262,34 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
 
   sexos: any[] = ['M', 'F'];
 
-  // Fuente de verdad: gestion_admin.Sede == NUMERO_POR_OFICINA del backend
-  // (GET /gestion_contratacion/oficinas/). Toda oficina de esta lista TIENE
-  // rango de numeracion de contratos; si se agrega una que no lo tenga, el
-  // backend rechaza el guardado con 400.
-  oficinas: string[] = [
-    'ADMINISTRATIVOS',
-    'ANDES',
-    'BOSA',
-    'CARTAGENITA',
-    'FACA_PRIMERA',
-    'FACA_PRINCIPAL',
-    'FONTIBÓN',
-    'FORANEOS',
-    'FUNZA',
-    'MADRID',
-    'MONTE_VERDE',
-    'ROSAL',
-    'SOACHA',
-    'SOTAQUIRA',
-    'SUBA',
-    'TOCANCIPÁ',
-    'USME',
-    'VIRTUAL',
-    'ZIPAQUIRÁ',
-  ];
+  // Oficinas que Selección ofrece (pedido #3): GET /gestion_admin/sedes/public/?seleccion=1,
+  // con respaldo a la lista fija de siempre SIN ANDES ni MONTE_VERDE. Si el registro ya trae
+  // una oficina que no se ofrece (prefill de una ficha vieja con ANDES), se conserva.
+  private readonly oficinasSeleccion = inject(OficinasSeleccionService);
+  private readonly opcionesOficina = new OpcionesOficina();
+  get oficinas(): string[] {
+    return this.opcionesOficina.para(this.formVacante?.get('oficina')?.value);
+  }
+
+  /** Trae la lista del catálogo y, si el enlace traía ?oficina= y no se aplicó, lo reintenta. */
+  private cargarOficinas(): void {
+    this.oficinasSeleccion.nombres().pipe(takeUntilDestroyed(this.destroyRef)).subscribe((lista) => {
+      this.opcionesOficina.fijarBase(lista);
+      const raw = (this.route.snapshot.queryParamMap.get('oficina') || this.route.snapshot.queryParamMap.get('o') || '').trim();
+      if (raw && !this.lockedOffice) {
+        const norm = this.normalizeOffice(raw);
+        const match = this.opcionesOficina.lista.find((o) => this.normalizeOffice(o) === norm);
+        if (match) {
+          this.officeFromQuery = match;
+          this.lockedOffice = match;
+          this.formVacante.get('oficina')?.setValue(match, { emitEvent: false });
+          this.formVacante.get('oficina')?.disable({ emitEvent: false });
+          this.refreshSteps();
+        }
+      }
+      this.markUi();
+    });
+  }
 
   listaPosiblesRespuestasConquienVive: any[] = [
     'AMIGOS',
@@ -471,6 +476,7 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
 
   ngOnInit(): void {
     this.hydrateOfficeFromQuery();
+    this.cargarOficinas();
 
     this.loadCities();
     this.setupAutocomplete();
@@ -1192,10 +1198,12 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
     this.step6Ctrl.updateValueAndValidity({ onlySelf: true, emitEvent: false });
   }
 
-  private normalizeDocForSubmit(tipo: string, raw: any): string {
-    const digits = String(raw ?? '').replace(/\D+/g, '').trim();
-    if (!digits) return digits;
-    return tipo === 'CC' ? digits : `X${digits}`;
+  /**
+   * ADR-010: la persona es (tipo, número). El número va solo con dígitos, SIN la «X» que antes se
+   * anteponía a PPT/CE (no se vuelve a escribir); el tipo ya viaja aparte en `tipo_doc`.
+   */
+  private normalizeDocForSubmit(_tipo: string, raw: any): string {
+    return String(raw ?? '').replace(/\D+/g, '').trim();
   }
 
   private isAlreadyRegisteredError(err: any): boolean {

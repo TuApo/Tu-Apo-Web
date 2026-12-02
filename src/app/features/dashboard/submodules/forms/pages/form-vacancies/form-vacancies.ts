@@ -1,4 +1,6 @@
-import {  Component , ChangeDetectionStrategy, ChangeDetectorRef } from '@angular/core';
+import {  Component , ChangeDetectionStrategy, ChangeDetectorRef, inject } from '@angular/core';
+import { OficinasSeleccionService } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.service';
+import { OpcionesOficina } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.util';
 import { SharedModule } from '../../../../../../shared/shared-module';
 import { FormArray, FormBuilder, FormControl, FormGroup, FormsModule, Validators } from '@angular/forms';
 import { DateAdapter, MAT_DATE_LOCALE, MAT_DATE_FORMATS } from '@angular/material/core';
@@ -331,9 +333,9 @@ export class FormVacancies {
       hermanos: this.fb.array([]), // Array para almacenar la información de los hermanos
 
 
-      direccionReferenciaPersonal1: new FormControl('', Validators.required),
-      direccionReferenciaPersonal2: new FormControl('', Validators.required),
-      direccionReferenciaFamiliar1: new FormControl('', Validators.required),
+      direccionReferenciaPersonal1: new FormControl(''),   // opcional (2026-11-04)
+      direccionReferenciaPersonal2: new FormControl(''),   // opcional (2026-11-04)
+      direccionReferenciaFamiliar1: new FormControl(''),   // opcional (2026-11-04)
 
     }), { validators: this.validar };
     this.route.queryParamMap.subscribe(params => {
@@ -628,6 +630,7 @@ export class FormVacancies {
       this.tiposDoc = tipos;
       this.cdr.markForCheck();
     });
+    this.cargarOficinas();
 
     this.openDialog();
     this.cargarDatosJSON();
@@ -755,7 +758,8 @@ export class FormVacancies {
       const promesasDeSubida = archivosAEnviar.map(({ key, file, fileName, typeId }) => {
         return new Promise<void>((resolveSubida, rejectSubida) => {
           this.gestionDocumentosService
-            .guardarDocumento(fileName, this.numeroCedula, typeId, file)
+            // ADR-010: número limpio + tipo de la persona (el servicio quita la x vieja).
+            .guardarDocumento(fileName, this.numeroCedula, typeId, file, undefined, this.formHojaDeVida2?.get('tipoDoc')?.value)
             .subscribe({
               next: () => {
                 resolveSubida();
@@ -2014,31 +2018,27 @@ export class FormVacancies {
     'HABITACIÓN',
   ];
 
-  // Fuente de verdad: gestion_admin.Sede == NUMERO_POR_OFICINA del backend
-  // (GET /gestion_contratacion/oficinas/). Toda oficina de esta lista TIENE
-  // rango de numeracion de contratos; si se agrega una que no lo tenga, el
-  // backend rechaza el guardado con 400.
-  oficinas: string[] = [
-    'ADMINISTRATIVOS',
-    'ANDES',
-    'BOSA',
-    'CARTAGENITA',
-    'FACA_PRIMERA',
-    'FACA_PRINCIPAL',
-    'FONTIBÓN',
-    'FORANEOS',
-    'FUNZA',
-    'MADRID',
-    'MONTE_VERDE',
-    'ROSAL',
-    'SOACHA',
-    'SOTAQUIRA',
-    'SUBA',
-    'TOCANCIPÁ',
-    'USME',
-    'VIRTUAL',
-    'ZIPAQUIRÁ',
-  ];
+  // Oficinas que Selección ofrece (pedido #3): GET /gestion_admin/sedes/public/?seleccion=1,
+  // con respaldo a la lista fija de siempre SIN ANDES ni MONTE_VERDE. Si el registro ya trae
+  // una oficina que no se ofrece (un borrador viejo con ANDES), se conserva como opción.
+  private readonly oficinasSeleccion = inject(OficinasSeleccionService);
+  private readonly opcionesOficina = new OpcionesOficina();
+  get oficinas(): string[] {
+    return this.opcionesOficina.para(this.formHojaDeVida2?.get('oficina')?.value);
+  }
+
+  /** Trae la lista del catálogo y, si el enlace traía ?oficina= y no se aplicó, lo reintenta. */
+  private cargarOficinas(): void {
+    this.oficinasSeleccion.nombres().subscribe((lista) => {
+      this.opcionesOficina.fijarBase(lista);
+      const param = (this.route.snapshot.queryParamMap.get('oficina') || '').toUpperCase().trim();
+      if (param && !this.oficinaBloqueada && this.opcionesOficina.lista.includes(param)) {
+        this.formHojaDeVida2.get('oficina')?.setValue(param);
+        this.oficinaBloqueada = true;
+      }
+      this.cdr.markForCheck();
+    });
+  }
 
 
   listaPosiblesRespuestasConquienVive: any[] = [
