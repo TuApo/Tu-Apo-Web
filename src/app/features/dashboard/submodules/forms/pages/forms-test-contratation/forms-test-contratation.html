@@ -168,12 +168,13 @@
                     <h4>Contacto y Domicilio</h4>
                   </div>
                   <div class="grid-layout">
-                    <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'zonaResidencia', label: 'Barrio'}"></ng-container>
+                    <!-- Jerarquía geográfica: departamento → ciudad → barrio. -->
                     <ng-container
                     *ngTemplateOutlet="selectField; context: {control: 'departamento', label: 'Departamento Residencia', options: filteredDeptoRes, optionsKey: 'departamento', valueKey: 'departamento', searchControl: searchDeptoRes}"></ng-container>
                     <ng-container
                     *ngTemplateOutlet="selectField; context: {control: 'ciudad', label: 'Ciudad Residencia', options: filteredMunRes, searchControl: searchMunRes}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'zonaResidencia', label: 'Barrio'}"></ng-container>
                     <ng-container
                     *ngTemplateOutlet="textField; context: {control: 'direccionResidencia', label: 'Dirección Residencia', isAddress: true}"></ng-container>
                     <ng-container
@@ -186,6 +187,21 @@
                     </div>
                     <ng-container
                     *ngTemplateOutlet="selectField; context: {control: 'tiempoResidenciaZona', label: 'Cuanto tiempo lleva viviendo en la zona', options: haceCuantoViveEnlaZona}"></ng-container>
+                    <!-- RF-030/031/032: residencia anterior estructurada, junto al tiempo; solo si el
+                         tiempo no es "Toda la vida". -->
+                    @if (mostrarResidenciaAnterior) {
+                      <div class="full-width sub-section"><h4>Residencia Anterior</h4></div>
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'departamentoResidenciaAnterior', label: 'Departamento anterior', options: filteredDeptoResAnt, optionsKey: 'departamento', valueKey: 'departamento', searchControl: searchDeptoResAnt}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'municipioResidenciaAnterior', label: 'Municipio anterior', options: filteredMunResAnt, searchControl: searchMunResAnt}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'barrioResidenciaAnterior', label: 'Barrio anterior'}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'direccionResidenciaAnterior', label: 'Dirección de residencia anterior', isAddress: true}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'razonCambioResidencia', label: 'Razón del cambio'}"></ng-container>
+                    }
                   </div>
                   <!-- E) Correo electrónico -->
                   <div class="full-width sub-section">
@@ -202,6 +218,17 @@
                            mat-error del propio campo vía getErrorMessage. -->
                       <ng-container
                       *ngTemplateOutlet="textField; context: {control: 'correoUsuario', label: 'Usuario', placeholder: 'ej: juan.perez', sanitizar: 'usuarioCorreo', hint: 'Sin tildes ni espacios'}"></ng-container>
+                      <!-- ADVERTENCIA, no error: el campo parece traer un dominio
+                           pegado ("ivvangmail.com"). No invalida ni bloquea el
+                           guardado; la vista previa de abajo deja ver el correo
+                           mal armado y la persona decide corregirlo. -->
+                      @if (tieneAvisoDominio('correoUsuario', formHojaDeVida2)) {
+                        <p class="email-warning" id="aviso-correo-usuario" role="status">
+                          <mat-icon aria-hidden="true">warning_amber</mat-icon>
+                          <span>Parece que escribiste un dominio en el campo <strong>Usuario</strong>.
+                            Verifica que solo hayas ingresado la parte anterior al &#64;.</span>
+                        </p>
+                      }
                     </div>
                     <div class="email-at">&#64;</div>
                     <!-- Dominio Dropdown -->
@@ -221,7 +248,11 @@
                       }
                     </div>
                   </div>
-                  <p class="hint-text" style="margin-top:-10px; margin-bottom: 20px; font-size: 12px; color: #666;">
+                  <!-- Sin márgenes negativos: el hint del campo ("Sin tildes ni
+                       espacios") ocupa su propio alto (subscriptSizing dynamic)
+                       y este párrafo va DEBAJO con su margen normal; con el
+                       -10px que había aquí se montaban uno sobre otro. -->
+                  <p class="email-preview">
                     El correo se formará automáticamente: <strong>{{ formHojaDeVida2.get('correo')?.value || '...'
                   }}</strong>
                 </p>
@@ -231,7 +262,15 @@
                 </div>
                 <div class="grid-layout">
                   <ng-container
-                  *ngTemplateOutlet="selectField; context: {control: 'escolaridad', label: 'Nivel Escolaridad', options: listaEscolaridad}"></ng-container>
+                  *ngTemplateOutlet="selectField; context: {control: 'escolaridad', label: 'Grado(s) de escolaridad', options: listaEscolaridadOpts, optionsKey: 'label', valueKey: 'codigo'}"></ng-container>
+                  <!-- RF-017: al elegir "Otros" en el grado, aquí mismo (junto al grado) se piden
+                       el nivel de educación superior y la carrera/estudio. -->
+                  @if (formHojaDeVida2.get('escolaridad')?.value === 'OTROS') {
+                    <ng-container
+                    *ngTemplateOutlet="selectField; context: {control: 'nivelEducacionSuperior', label: 'Nivel de educación superior', options: nivelSuperiorOpts, optionsKey: 'label', valueKey: 'codigo'}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'carreraEstudio', label: 'Carrera / estudio'}"></ng-container>
+                  }
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'expectativasVidaChecks', label: '¿Cómo se proyecta?', options: expectativasVida, multiple: true}"></ng-container>
                 </div>
@@ -250,7 +289,7 @@
                 </div>
                 <div class="full-width captura-bloque">
                   <h5 class="captura-titulo"><mat-icon>badge</mat-icon> Su cédula, por las dos caras</h5>
-                  <app-captura-cedula [cedula]="cedulaParaCaptura"></app-captura-cedula>
+                  <app-captura-cedula [cedula]="cedulaParaCaptura" [tipoDocumento]="formHojaDeVida2.get('tipoDoc')?.value"></app-captura-cedula>
                 </div>
                 <div class="full-width captura-bloque">
                   <h5 class="captura-titulo"><mat-icon>account_box</mat-icon> Su foto
@@ -283,61 +322,88 @@
                   <div class="full-width sub-section">
                     <h4>Talla de dotación</h4>
                   </div>
+                  @if (faltaGeneroParaTallas) {
+                    <p class="full-width" style="color:#b45309;font-size:13px;margin:0 0 6px;">
+                      Seleccione primero el <b>Sexo</b> (en Datos Personales) para ver las tallas aplicables.
+                    </p>
+                  }
                   <ng-container
-                  *ngTemplateOutlet="selectField; context: {control: 'tallaCamisa', label: 'Camisa', options: tallas}"></ng-container>
+                  *ngTemplateOutlet="selectField; context: {control: 'tallaCamisa', label: 'Camisa', options: tallasCamisa}"></ng-container>
                   <ng-container
-                  *ngTemplateOutlet="selectField; context: {control: 'tallaPantalon', label: 'Pantalón', options: tallas}"></ng-container>
+                  *ngTemplateOutlet="selectField; context: {control: 'tallaPantalon', label: 'Pantalón', options: tallasPantalon}"></ng-container>
                   <ng-container
-                  *ngTemplateOutlet="selectField; context: {control: 'tallaChaqueta', label: 'Chaqueta', options: tallas}"></ng-container>
+                  *ngTemplateOutlet="selectField; context: {control: 'tallaChaqueta', label: 'Chaqueta', options: tallasChaqueta}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'tallaCalzado', label: 'Calzado', options: tallasCalzado}"></ng-container>
                   <div class="full-width sub-section">
                     <h4>Residencia (Detalles)</h4>
                   </div>
-                  <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'lugarAnteriorResidencia', label: 'Lugar anterior'}"></ng-container>
-                  <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'razonCambioResidencia', label: 'Razón cambio'}"></ng-container>
+                  <!-- RF-030: "Lugar anterior" y "Razón del cambio" se movieron al bloque de Residencia
+                       (paso anterior), estructurados y condicionales. Aquí queda solo lo no relacionado. -->
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'zonasConocidas', label: 'Zonas que conoce'}"></ng-container>
                   <!-- Emergency Contact -->
                   <div class="full-width sub-section">
                     <h4>Contacto de Emergencia</h4>
                   </div>
+                  <!-- RF-033: nombre en componentes separados (primer nombre y primer apellido obligatorios). -->
                   <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'familiarEmergencia', label: 'Nombre Completo'}"></ng-container>
+                  *ngTemplateOutlet="textField; context: {control: 'emergenciaPrimerNombre', label: 'Primer nombre'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'emergenciaSegundoNombre', label: 'Segundo nombre'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'emergenciaPrimerApellido', label: 'Primer apellido'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'emergenciaSegundoApellido', label: 'Segundo apellido'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'parentescoFamiliarEmergencia', label: 'Parentesco', options: listaParentescosFamiliares, optionsKey: 'descripcion', valueKey: 'codigo'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'telefonoFamiliarEmergencia', label: 'Teléfono', type: 'tel'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'ocupacionFamiliarEmergencia', label: 'Ocupación', options: Ocupacion}"></ng-container>
+                  <!-- RF-035: ubicación territorial del contacto (cascada departamento → municipio). -->
                   <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'direccionFamiliarEmergencia', label: 'Dirección', isAddress: true}"></ng-container>
+                  *ngTemplateOutlet="selectField; context: {control: 'departamentoEmergencia', label: 'Departamento del contacto', options: filteredDeptoEmer, optionsKey: 'departamento', valueKey: 'departamento', searchControl: searchDeptoEmer}"></ng-container>
                   <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'barrioFamiliarEmergencia', label: 'Barrio'}"></ng-container>
+                  *ngTemplateOutlet="selectField; context: {control: 'municipioEmergencia', label: 'Municipio del contacto', options: filteredMunEmer, searchControl: searchMunEmer}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'barrioFamiliarEmergencia', label: 'Barrio del contacto'}"></ng-container>
+                  <!-- RF-034: etiqueta inequívoca (no dirección laboral). -->
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'direccionFamiliarEmergencia', label: 'Dirección de residencia del contacto', isAddress: true}"></ng-container>
                   <!-- Education -->
                   <!-- Education -->
                   <div class="full-width sub-section">
                     <h4>Formación Académica (Detalles)</h4>
                   </div>
-                  <!-- Conditional Education Fields (Moved back per request) -->
-                  @if (formHojaDeVida2.get('escolaridad')?.value !== 'SIN ESTUDIOS') {
+                  <!-- RF-037: el grado ya informado en el pre-registro se muestra readonly;
+                       no se vuelve a pedir. Se actualiza solo si el usuario cambia el grado. -->
+                  @if (escolaridadSeleccionadaLabel) {
+                    <mat-form-field appearance="outline" class="full-width">
+                      <mat-label>Grado de escolaridad (ya seleccionado)</mat-label>
+                      <input matInput [value]="escolaridadSeleccionadaLabel" readonly>
+                      <mat-hint>Para cambiarlo, vuelva al paso de Pre-registro.</mat-hint>
+                    </mat-form-field>
+                  }
+                  <!-- Formación de colegio: solo para grados 1..11 (no en "Sin estudio" ni "Otros"). -->
+                  @if (formHojaDeVida2.get('escolaridad')?.value !== 'SIN ESTUDIOS' && formHojaDeVida2.get('escolaridad')?.value !== 'OTROS') {
                     <ng-container
                     *ngTemplateOutlet="textField; context: {control: 'nombreInstitucion', label: 'Institución'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="dateField; context: {control: 'anoFinalizacion', label: 'Fecha Finalización'}"></ng-container>
+                    *ngTemplateOutlet="dateField; context: {control: 'anoFinalizacion', label: 'Fecha Finalización', max: hoy}"></ng-container>
                     <ng-container
                     *ngTemplateOutlet="textField; context: {control: 'tituloObtenido', label: 'Título'}"></ng-container>
-                    <ng-container
-                    *ngTemplateOutlet="selectField; context: {control: 'estudiosExtrasSelect', label: 'Otros estudios', options: cursosDespuesColegio, multiple: true}"></ng-container>
+                    <!-- RF-038: "Otros estudios" se retira de la interfaz (clasificación duplicada:
+                         la formación superior/tipo de estudio ya se captura al elegir el grado 'Otros').
+                         El control `estudiosExtrasSelect` y la columna legacy `estudios_extra` se
+                         conservan; el detalle académico solo pide información complementaria. -->
                   }
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'estudiaActualmente', label: '¿Estudia Actualmente?', options: opcionBinaria, optionsKey: 'display', valueKey: 'value'}"></ng-container>
                 </div>
                 <div class="actions">
                   <button mat-button type="button" (click)="pasoAnterior()">Anterior</button>
-                  <button mat-button type="button" class="btn-next" (click)="siguientePaso(1)">Siguiente</button>
+                  <button mat-button type="button" class="btn-next" [disabled]="guardandoPaso" (click)="siguientePaso(1)">{{ guardandoPaso ? 'Guardando…' : 'Siguiente' }}</button>
                 </div>
               </ng-template>
             </mat-step>
@@ -375,6 +441,11 @@
                           *ngTemplateOutlet="textField; context: {control: 'telefonoConyuge', label: 'Teléfono', type: 'tel'}"></ng-container>
                         </div>
                         <div class="grid-col-3">
+                          <!-- RF-036 (familia): territorio antes de la dirección -->
+                          <ng-container
+                          *ngTemplateOutlet="selectField; context: {control: 'departamentoConyuge', label: 'Departamento del cónyuge', options: filteredDeptoFam['Conyuge'], optionsKey: 'departamento', valueKey: 'departamento', searchControl: busqFam['ConyugeDep']}"></ng-container>
+                          <ng-container
+                          *ngTemplateOutlet="selectField; context: {control: 'municipioConyuge', label: 'Municipio del cónyuge', options: filteredMunFam['Conyuge'], searchControl: busqFam['ConyugeMun']}"></ng-container>
                           <ng-container
                           *ngTemplateOutlet="textField; context: {control: 'direccionConyuge', label: 'Dirección (Ej: CR 35 B 25 53. Se normaliza)', isAddress: true}"></ng-container>
                           <ng-container
@@ -387,73 +458,143 @@
                   <div class="full-width sub-section">
                     <h4>Padres</h4>
                   </div>
+                  <!-- Cada padre en su PROPIA subgrilla: compartían la grilla y
+                       al ocultar los campos condicionales del padre (NO VIVE),
+                       los de la madre subían a su fila y parecían intercambiados. -->
                   <!-- Padre -->
-                  <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'nombrePadre', label: 'Nombre Padre'}"></ng-container>
-                  <ng-container
-                  *ngTemplateOutlet="selectField; context: {control: 'elPadreVive', label: 'Estado del padre', options: parentStatusOptions, optionsKey: 'display', valueKey: 'value'}"></ng-container>
-                  @if (formHojaDeVida2.get('elPadreVive')?.value === 'VIVE') {
+                  <div class="grid-layout full-width">
+                    <!-- RF-040: nombre del padre en componentes (opcionales) -->
                     <ng-container
-                    *ngTemplateOutlet="selectField; context: {control: 'ocupacionPadre', label: 'Ocupación', options: Ocupacion}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'padrePrimerNombre', label: 'Primer nombre del padre', hint: 'Opcional'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'direccionPadre', label: 'Dirección (Ej: CR 35 B 25 53. Se normaliza)', isAddress: true}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'padreSegundoNombre', label: 'Segundo nombre del padre', hint: 'Opcional'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'barrioPadre', label: 'Barrio', hint: 'Opcional'}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'padrePrimerApellido', label: 'Primer apellido del padre', hint: 'Opcional'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'telefonoPadre', label: 'Teléfono', type: 'tel'}"></ng-container>
-                  }
+                    *ngTemplateOutlet="textField; context: {control: 'padreSegundoApellido', label: 'Segundo apellido del padre', hint: 'Opcional'}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="selectField; context: {control: 'elPadreVive', label: 'Estado del padre', options: parentStatusOptions, optionsKey: 'display', valueKey: 'value'}"></ng-container>
+                    @if (formHojaDeVida2.get('elPadreVive')?.value === 'VIVE') {
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'ocupacionPadre', label: 'Ocupación', options: Ocupacion}"></ng-container>
+                      <!-- RF-036 (familia): territorio antes de la dirección -->
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'departamentoPadre', label: 'Departamento del padre', options: filteredDeptoFam['Padre'], optionsKey: 'departamento', valueKey: 'departamento', searchControl: busqFam['PadreDep']}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'municipioPadre', label: 'Municipio del padre', options: filteredMunFam['Padre'], searchControl: busqFam['PadreMun']}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'direccionPadre', label: 'Dirección (Ej: CR 35 B 25 53. Se normaliza)', isAddress: true}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'barrioPadre', label: 'Barrio', hint: 'Opcional'}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'telefonoPadre', label: 'Teléfono', type: 'tel'}"></ng-container>
+                    }
+                  </div>
                   <!-- Madre -->
-                  <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'nombreMadre', label: 'Nombre Madre'}"></ng-container>
-                  <ng-container
-                  *ngTemplateOutlet="selectField; context: {control: 'madreVive', label: 'Estado de la madre', options: parentStatusOptions, optionsKey: 'display', valueKey: 'value'}"></ng-container>
-                  @if (formHojaDeVida2.get('madreVive')?.value === 'VIVE') {
+                  <div class="grid-layout full-width">
+                    <!-- RF-040: nombre de la madre en componentes (opcionales) -->
                     <ng-container
-                    *ngTemplateOutlet="selectField; context: {control: 'ocupacionMadre', label: 'Ocupación', options: Ocupacion}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'madrePrimerNombre', label: 'Primer nombre de la madre', hint: 'Opcional'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'direccionMadre', label: 'Dirección (Ej: CR 35 B 25 53. Se normaliza)', isAddress: true}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'madreSegundoNombre', label: 'Segundo nombre de la madre', hint: 'Opcional'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'barrioMadre', label: 'Barrio', hint: 'Opcional'}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'madrePrimerApellido', label: 'Primer apellido de la madre', hint: 'Opcional'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'telefonoMadre', label: 'Teléfono', type: 'tel'}"></ng-container>
-                  }
+                    *ngTemplateOutlet="textField; context: {control: 'madreSegundoApellido', label: 'Segundo apellido de la madre', hint: 'Opcional'}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="selectField; context: {control: 'madreVive', label: 'Estado de la madre', options: parentStatusOptions, optionsKey: 'display', valueKey: 'value'}"></ng-container>
+                    @if (formHojaDeVida2.get('madreVive')?.value === 'VIVE') {
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'ocupacionMadre', label: 'Ocupación', options: Ocupacion}"></ng-container>
+                      <!-- RF-036 (familia): territorio antes de la dirección -->
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'departamentoMadre', label: 'Departamento de la madre', options: filteredDeptoFam['Madre'], optionsKey: 'departamento', valueKey: 'departamento', searchControl: busqFam['MadreDep']}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="selectField; context: {control: 'municipioMadre', label: 'Municipio de la madre', options: filteredMunFam['Madre'], searchControl: busqFam['MadreMun']}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'direccionMadre', label: 'Dirección (Ej: CR 35 B 25 53. Se normaliza)', isAddress: true}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'barrioMadre', label: 'Barrio', hint: 'Opcional'}"></ng-container>
+                      <ng-container
+                      *ngTemplateOutlet="textField; context: {control: 'telefonoMadre', label: 'Teléfono', type: 'tel'}"></ng-container>
+                    }
+                  </div>
                   <!-- Referencias Personales -->
                   <div class="full-width sub-section">
                     <h4>Referencia Personal 1</h4>
                   </div>
+                  <!-- RF-040: nombre de la referencia en componentes (primer nombre/apellido obligatorios) -->
                   <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'nombreReferenciaPersonal1', label: 'Nombre'}"></ng-container>
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal1PrimerNombre', label: 'Primer nombre'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal1SegundoNombre', label: 'Segundo nombre', hint: 'Opcional'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal1PrimerApellido', label: 'Primer apellido'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal1SegundoApellido', label: 'Segundo apellido', hint: 'Opcional'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'telefonoReferencia1', label: 'Teléfono', type: 'tel'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'ocupacionReferencia1', label: 'Ocupación', options: Ocupacion}"></ng-container>
                   <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'departamentoRefPersonal1', label: 'Departamento de la referencia', options: filteredDeptoFam['RefPersonal1'], optionsKey: 'departamento', valueKey: 'departamento', searchControl: busqFam['RefPersonal1Dep']}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'municipioRefPersonal1', label: 'Municipio de la referencia', options: filteredMunFam['RefPersonal1'], searchControl: busqFam['RefPersonal1Mun']}"></ng-container>
+                  <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'direccionReferenciaPersonal1', label: 'Dirección y Barrio', isAddress: true}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'tiempoConoceReferenciaPersonal1', label: 'Tiempo de conocerlo', options: tiempoTrabajado}"></ng-container>
+                  <!-- Parentesco también en las personales (p. ej. AMIGO(A)): lo
+                       precarga la entrevista de Selección en TesoroApp. -->
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'parentescoReferenciaPersonal1', label: 'Parentesco / Relación', options: listaParentescosFamiliares, optionsKey: 'descripcion', valueKey: 'codigo'}"></ng-container>
                   <div class="full-width sub-section">
                     <h4>Referencia Personal 2</h4>
                   </div>
+                  <!-- RF-040: nombre de la referencia en componentes (primer nombre/apellido obligatorios) -->
                   <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'nombreReferenciaPersonal2', label: 'Nombre'}"></ng-container>
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal2PrimerNombre', label: 'Primer nombre'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal2SegundoNombre', label: 'Segundo nombre', hint: 'Opcional'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal2PrimerApellido', label: 'Primer apellido'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refPersonal2SegundoApellido', label: 'Segundo apellido', hint: 'Opcional'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'telefonoReferencia2', label: 'Teléfono', type: 'tel'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'ocupacionReferencia2', label: 'Ocupación', options: Ocupacion}"></ng-container>
                   <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'departamentoRefPersonal2', label: 'Departamento de la referencia', options: filteredDeptoFam['RefPersonal2'], optionsKey: 'departamento', valueKey: 'departamento', searchControl: busqFam['RefPersonal2Dep']}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'municipioRefPersonal2', label: 'Municipio de la referencia', options: filteredMunFam['RefPersonal2'], searchControl: busqFam['RefPersonal2Mun']}"></ng-container>
+                  <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'direccionReferenciaPersonal2', label: 'Dirección y Barrio', isAddress: true}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'tiempoConoceReferenciaPersonal2', label: 'Tiempo de conocerlo', options: tiempoTrabajado}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'parentescoReferenciaPersonal2', label: 'Parentesco / Relación', options: listaParentescosFamiliares, optionsKey: 'descripcion', valueKey: 'codigo'}"></ng-container>
                   <!-- Referencias Familiares -->
                   <div class="full-width sub-section">
                     <h4>Referencia Familiar 1</h4>
                   </div>
+                  <!-- RF-040: nombre de la referencia en componentes (primer nombre/apellido obligatorios) -->
                   <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'nombreReferenciaFamiliar1', label: 'Nombre'}"></ng-container>
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar1PrimerNombre', label: 'Primer nombre'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar1SegundoNombre', label: 'Segundo nombre', hint: 'Opcional'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar1PrimerApellido', label: 'Primer apellido'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar1SegundoApellido', label: 'Segundo apellido', hint: 'Opcional'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'telefonoReferenciaFamiliar1', label: 'Teléfono', type: 'tel'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'ocupacionReferenciaFamiliar1', label: 'Ocupación', options: Ocupacion}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'departamentoRefFamiliar1', label: 'Departamento de la referencia', options: filteredDeptoFam['RefFamiliar1'], optionsKey: 'departamento', valueKey: 'departamento', searchControl: busqFam['RefFamiliar1Dep']}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'municipioRefFamiliar1', label: 'Municipio de la referencia', options: filteredMunFam['RefFamiliar1'], searchControl: busqFam['RefFamiliar1Mun']}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'direccionReferenciaFamiliar1', label: 'Dirección y Barrio', isAddress: true}"></ng-container>
                   <ng-container
@@ -461,12 +602,23 @@
                   <div class="full-width sub-section">
                     <h4>Referencia Familiar 2</h4>
                   </div>
+                  <!-- RF-040: nombre de la referencia en componentes (primer nombre/apellido obligatorios) -->
                   <ng-container
-                  *ngTemplateOutlet="textField; context: {control: 'nombreReferenciaFamiliar2', label: 'Nombre'}"></ng-container>
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar2PrimerNombre', label: 'Primer nombre'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar2SegundoNombre', label: 'Segundo nombre', hint: 'Opcional'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar2PrimerApellido', label: 'Primer apellido'}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="textField; context: {control: 'refFamiliar2SegundoApellido', label: 'Segundo apellido', hint: 'Opcional'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'telefonoReferenciaFamiliar2', label: 'Teléfono', type: 'tel'}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'ocupacionReferenciaFamiliar2', label: 'Ocupación', options: Ocupacion}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'departamentoRefFamiliar2', label: 'Departamento de la referencia', options: filteredDeptoFam['RefFamiliar2'], optionsKey: 'departamento', valueKey: 'departamento', searchControl: busqFam['RefFamiliar2Dep']}"></ng-container>
+                  <ng-container
+                  *ngTemplateOutlet="selectField; context: {control: 'municipioRefFamiliar2', label: 'Municipio de la referencia', options: filteredMunFam['RefFamiliar2'], searchControl: busqFam['RefFamiliar2Mun']}"></ng-container>
                   <ng-container
                   *ngTemplateOutlet="textField; context: {control: 'direccionReferenciaFamiliar2', label: 'Dirección y Barrio', isAddress: true}"></ng-container>
                   <ng-container
@@ -474,7 +626,7 @@
                 </div>
                 <div class="actions">
                   <button mat-button type="button" (click)="pasoAnterior()">Anterior</button>
-                  <button mat-button type="button" class="btn-next" (click)="siguientePaso(2)">Siguiente</button>
+                  <button mat-button type="button" class="btn-next" [disabled]="guardandoPaso" (click)="siguientePaso(2)">{{ guardandoPaso ? 'Guardando…' : 'Siguiente' }}</button>
                 </div>
               </ng-template>
             </mat-step>
@@ -490,27 +642,47 @@
                   <ng-container
                   *ngTemplateOutlet="selectField; context: {control: 'experienciaLaboral', label: '¿Experiencia Laboral?', options: opcionBinaria, optionsKey: 'display', valueKey: 'value'}"></ng-container>
                   @if (formHojaDeVida2.get('experienciaLaboral')?.value === 'SI') {
+                    <!-- RF-043/044: bloque 1 — DATOS DE LA EMPRESA -->
+                    <div class="full-width sub-section"><h4>Datos de la empresa</h4></div>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'nombreEmpresa1', label: 'Empresa'}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'nombreEmpresa1', label: 'Nombre de la empresa'}"></ng-container>
+                    <!-- RF-036: territorio estructurado de la empresa (departamento → municipio) -->
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'telefonosEmpresa1', label: 'Teléfono', type: 'tel', sanitizar: 'telefono', hint: 'Celular o fijo. Ej: 3101234567 o 6012345678'}"></ng-container>
+                    *ngTemplateOutlet="selectField; context: {control: 'departamentoEmpresa1', label: 'Departamento de la empresa', options: filteredDeptoEmp, optionsKey: 'departamento', valueKey: 'departamento', searchControl: searchDeptoEmp}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'direccionEmpresa1', label: 'Dirección y Barrio', isAddress: true}"></ng-container>
-                    <!-- barrioEmpresa1 REMOVED (Merged) -->
+                    *ngTemplateOutlet="selectField; context: {control: 'municipioEmpresa1', label: 'Municipio de la empresa', options: filteredMunEmp, searchControl: searchMunEmp}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'nombreJefe1', label: 'Jefe Inmediato'}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'barrioEmpresa1', label: 'Barrio de la empresa', hint: 'Opcional'}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="textField; context: {control: 'cargoEmpresa1', label: 'Cargo'}"></ng-container>
+                    *ngTemplateOutlet="textField; context: {control: 'direccionEmpresa1', label: 'Dirección de la empresa', isAddress: true}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'telefonosEmpresa1', label: 'Teléfono de la empresa', type: 'tel', sanitizar: 'telefono', hint: 'Celular o fijo. Ej: 3101234567 o 6012345678'}"></ng-container>
+
+                    <!-- RF-043: bloque 2 — CARGO DESEMPEÑADO POR EL CANDIDATO -->
+                    <div class="full-width sub-section"><h4>Cargo desempeñado por el candidato</h4></div>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'cargoEmpresa1', label: 'Cargo desempeñado por el candidato'}"></ng-container>
                     <ng-container
                     *ngTemplateOutlet="selectField; context: {control: 'areaExperiencia', label: 'Áreas', options: areasExperiencia, multiple: true}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="dateField; context: {control: 'fechaRetiro1', label: 'Fecha Retiro'}"></ng-container>
+                    *ngTemplateOutlet="dateField; context: {control: 'fechaRetiro1', label: 'Fecha de retiro', max: hoy}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="selectField; context: {control: 'tiempoExperiencia', label: 'Tiempo Experiencia', options: tiempoTrabajado}"></ng-container>
+                    *ngTemplateOutlet="selectField; context: {control: 'tiempoExperiencia', label: 'Tiempo de experiencia', options: tiempoTrabajado}"></ng-container>
                     <ng-container
-                    *ngTemplateOutlet="selectField; context: {control: 'motivoRetiro1', label: 'Motivo Retiro', options: motivoRetiroOptions}"></ng-container>
+                    *ngTemplateOutlet="selectField; context: {control: 'motivoRetiro1', label: 'Motivo de retiro', options: motivoRetiroOptions}"></ng-container>
                     <ng-container
                     *ngTemplateOutlet="textField; context: {control: 'empresas_laborado', label: 'Otras empresas (separadas por coma)'}"></ng-container>
+
+                    <!-- RF-043/044: bloque 3 — REFERENCIA / JEFE INMEDIATO -->
+                    <div class="full-width sub-section"><h4>Referencia / Jefe inmediato</h4></div>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'jefePrimerNombre1', label: 'Primer nombre del jefe inmediato'}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'jefePrimerApellido1', label: 'Primer apellido del jefe inmediato'}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'cargoJefe1', label: 'Cargo del jefe inmediato', hint: 'Opcional'}"></ng-container>
+                    <ng-container
+                    *ngTemplateOutlet="textField; context: {control: 'telefonoJefe1', label: 'Teléfono del jefe / referencia', type: 'tel', sanitizar: 'telefono', hint: 'Opcional'}"></ng-container>
                   }
                   <!-- Hijos -->
                   <div class="full-width sub-section">
@@ -532,15 +704,37 @@
                           class="child-card">
                           <h5>Hijo {{i+1}}</h5>
                           <div class="grid-layout compact">
-                            <mat-form-field appearance="outline"><mat-label>Nombre</mat-label><input matInput
-                            formControlName="nombreHijo">
-                            @if (h.get('nombreHijo')?.hasError('required')) {
-                              <mat-error>Nombre requerido</mat-error>
+                            <!-- RF-045: nombres estructurados del hijo/dependiente -->
+                            <mat-form-field appearance="outline"><mat-label>Primer nombre</mat-label><input matInput
+                            formControlName="hijoPrimerNombre">
+                            @if (h.get('hijoPrimerNombre')?.hasError('required')) {
+                              <mat-error>Requerido</mat-error>
                             }
-                            @if (h.get('nombreHijo')?.hasError('invalidName')) {
+                            @if (h.get('hijoPrimerNombre')?.hasError('invalidName')) {
                               <mat-error>Nombre inválido</mat-error>
                             }
                           </mat-form-field>
+                          <mat-form-field appearance="outline"><mat-label>Segundo nombre</mat-label><input matInput
+                          formControlName="hijoSegundoNombre">
+                          @if (h.get('hijoSegundoNombre')?.hasError('invalidName')) {
+                            <mat-error>Nombre inválido</mat-error>
+                          }
+                        </mat-form-field>
+                        <mat-form-field appearance="outline"><mat-label>Primer apellido</mat-label><input matInput
+                        formControlName="hijoPrimerApellido">
+                        @if (h.get('hijoPrimerApellido')?.hasError('required')) {
+                          <mat-error>Requerido</mat-error>
+                        }
+                        @if (h.get('hijoPrimerApellido')?.hasError('invalidName')) {
+                          <mat-error>Apellido inválido</mat-error>
+                        }
+                      </mat-form-field>
+                      <mat-form-field appearance="outline"><mat-label>Segundo apellido</mat-label><input matInput
+                      formControlName="hijoSegundoApellido">
+                      @if (h.get('hijoSegundoApellido')?.hasError('invalidName')) {
+                        <mat-error>Apellido inválido</mat-error>
+                      }
+                    </mat-form-field>
                           <mat-form-field appearance="outline"><mat-label>Sexo</mat-label><mat-select
                           formControlName="sexoHijo"><mat-option value="M">M</mat-option><mat-option
                         value="F">F</mat-option></mat-select>
@@ -550,24 +744,44 @@
                       </mat-form-field>
                       <mat-form-field appearance="outline"><mat-label>Nacimiento</mat-label><input matInput
                       [matDatepicker]="pd" formControlName="fechaNacimientoHijo" readonly (click)="pd.open()"
-                      (focus)="pd.open()">
+                      (focus)="pd.open()" [max]="hoy">
                       <mat-datepicker-toggle matSuffix [for]="pd"></mat-datepicker-toggle><mat-datepicker
-                    #pd></mat-datepicker>
+                    #pd startView="multi-year"></mat-datepicker>
                     @if (h.get('fechaNacimientoHijo')?.hasError('required')) {
                       <mat-error>Requerido</mat-error>
                     }
+                    @if (h.get('fechaNacimientoHijo')?.hasError('fechaFutura') || h.get('fechaNacimientoHijo')?.hasError('matDatepickerMax')) {
+                      <mat-error>La fecha no puede ser futura</mat-error>
+                    }
                   </mat-form-field>
-                  <mat-form-field appearance="outline"><mat-label>Doc ID</mat-label><input matInput
-                  formControlName="docIdentidadHijo">
+                  <!-- RF-046: tipo de documento del dependiente (RC/TI/CC/CE) -->
+                  <mat-form-field appearance="outline"><mat-label>Tipo de documento</mat-label><mat-select
+                  formControlName="tipoDocHijo">@for (o of tiposDocDependiente; track o.codigo) {
+                  <mat-option [value]="o.codigo">{{o.descripcion}}</mat-option>
+                }</mat-select>
+                @if (h.get('tipoDocHijo')?.hasError('required')) {
+                  <mat-error>Requerido</mat-error>
+                }
+              </mat-form-field>
+              <mat-form-field appearance="outline"><mat-label>No. de documento</mat-label><input matInput
+                  formControlName="docIdentidadHijo" inputmode="numeric">
                   @if (h.get('docIdentidadHijo')?.hasError('required')) {
                     <mat-error>Requerido</mat-error>
                   }
+                  @if (h.get('docIdentidadHijo')?.hasError('pattern') || h.get('docIdentidadHijo')?.hasError('maxlength')) {
+                    <mat-error>Solo números (máx. 11 dígitos)</mat-error>
+                  }
                 </mat-form-field>
+                <!-- RF-047: la ocupación del hijo se filtra por su edad (menor de 18 no ve
+                     ocupaciones adult-only). La lista es data-driven desde el catálogo. -->
                 <mat-form-field appearance="outline"><mat-label>Ocupación</mat-label><mat-select
-                formControlName="ocupacionHijo">@for (o of Ocupacion; track o) {
+                formControlName="ocupacionHijo">@for (o of ocupacionesParaHijo(h); track o.codigo) {
                 <mat-option
-                [value]="o">{{o}}</mat-option>
+                [value]="o.codigo">{{o.descripcion}}</mat-option>
               }</mat-select>
+              @if (edadDeHijo(h) !== null) {
+                <mat-hint>Edad: {{ edadDeHijo(h) }} años</mat-hint>
+              }
               @if (h.get('ocupacionHijo')?.hasError('required')) {
                 <mat-error>Requerido</mat-error>
               }
@@ -581,6 +795,24 @@
                 }
               </mat-form-field>
             }
+            <!-- RF-048: soporte documental del hijo (registro civil / TI). OPCIONAL: no bloquea. -->
+            <div class="full-width soporte-hijo">
+              <label class="soporte-label">Soporte documental <span class="opcional">(opcional · PDF, JPG o PNG)</span></label>
+              <div class="soporte-acciones">
+                <input type="file" hidden #inSop accept=".pdf,.jpg,.jpeg,.png"
+                  (change)="subirSoporteHijo($event, i)"
+                  [attr.aria-label]="'Adjuntar soporte documental del hijo ' + (i+1)">
+                <button mat-stroked-button type="button" (click)="inSop.click()">
+                  {{ soporteHijoEstado(i).cargado ? 'Reemplazar archivo' : 'Adjuntar archivo' }}
+                </button>
+                @if (soporteHijoEstado(i).cargado) {
+                  <span class="soporte-ok">✓ {{ soporteHijoEstado(i).nombre }}</span>
+                  @if (soportesHijo[i]?.file) {
+                    <button mat-button type="button" (click)="verSoporteHijo(i)">Ver</button>
+                  }
+                }
+              </div>
+            </div>
           </div>
         </div>
       }
@@ -608,9 +840,10 @@
   *ngTemplateOutlet="selectField; context: {control: 'comodidadesChecks', label: 'Servicios', options: comodidades, multiple: true}"></ng-container>
   <!-- `fuenteVacante` se movió al inicio del paso 1 (Pre-registro). -->
 
-  <!-- Evaluación (Opcional) -->
+  <!-- Evaluación ocupacional — RF-049: ahora obligatoria (antes opcional). El estado
+       rojo/mensaje del propio campo (patrón RF-027) marca los que falten. -->
   <div class="full-width sub-section">
-    <h4>Evaluación (Opcional)</h4>
+    <h4>Evaluación ocupacional</h4>
   </div>
   <ng-container
   *ngTemplateOutlet="textField; context: {control: 'relacionFamiliar', label: '¿Cómo es su relación familiar?'}"></ng-container>
@@ -625,7 +858,7 @@
 </div>
 <div class="actions">
   <button mat-button type="button" (click)="pasoAnterior()">Anterior</button>
-  <button mat-button type="button" class="btn-next" (click)="siguientePaso(3)">Siguiente</button>
+  <button mat-button type="button" class="btn-next" [disabled]="guardandoPaso" (click)="siguientePaso(3)">{{ guardandoPaso ? 'Guardando…' : 'Siguiente' }}</button>
 </div>
 </ng-template>
 </mat-step>
@@ -640,7 +873,7 @@
       <div class="full-width box-upload">
         <label>Hoja de Vida (PDF)</label>
         <div class="upload-controls">
-          <input matInput [value]="uploadedFiles['hojaDeVida']?.fileName || 'Sin archivo'" readonly
+          <input matInput [value]="uploadedFiles['hojaDeVida']?.fileName || (hojaVidaPrefill.cargado ? (hojaVidaPrefill.nombre || 'Hoja de vida cargada') : 'Sin archivo')" readonly
             class="file-name">
             <button mat-mini-fab color="primary" type="button"
               (click)="fileIn.click()"><mat-icon>cloud_upload</mat-icon></button>
@@ -650,6 +883,12 @@
                 }
                 <input #fileIn type="file" hidden accept=".pdf" (change)="subirArchivo($event, 'hojaDeVida')">
               </div>
+              <!-- RF-050: al reingresar, si ya hay una hoja de vida cargada se avisa (puede reemplazarse). -->
+              @if (hojaVidaPrefill.cargado && !uploadedFiles['hojaDeVida']?.fileName) {
+                <p class="hint-text" style="font-size:12px;color:#166534;margin:6px 0 0;">
+                  ✓ Hoja de vida cargada anteriormente. Puede reemplazarla adjuntando otra.
+                </p>
+              }
               <p class="hint-text" style="font-size:12px;color:#666;margin:6px 0 0;">
                 Solo PDF, máximo 50 MB. Si tiene fotos del documento, únalas en un PDF antes de subirlo.
               </p>
@@ -678,13 +917,17 @@
   let-isAddress="isAddress" let-hint="hint" let-placeholder="placeholder" let-sanitizar="sanitizar"
   let-min="min" let-max="max" let-step="step">
   <mat-form-field appearance="outline" class="w-100 check-field"
-    [class.field-ok]="isFieldOk(control, formGroup)"
+    [class.field-ok]="isFieldOk(control, formGroup) && !tieneAvisoDominio(control, formGroup)"
+    [class.field-warn]="tieneAvisoDominio(control, formGroup)"
     [class.field-bad]="shouldShowError(control, formGroup)">
     <mat-label>{{label}}</mat-label>
     <!-- `sanitizar` limpia el valor mientras se escribe (hoy solo el usuario
          del correo: le quita tildes y espacios en vivo).
-         `min`/`max`/`step` acotan los campos numéricos desde el propio input. -->
+         `min`/`max`/`step` acotan los campos numéricos desde el propio input.
+         `aria-describedby` ata el aviso amarillo del correo al input para que
+         un lector de pantalla lo anuncie (solo se emite cuando hay aviso). -->
     <input matInput [formControl]="getControl(control, formGroup)"
+      [aria-describedby]="tieneAvisoDominio(control, formGroup) ? 'aviso-correo-usuario' : ''"
       [type]="type === 'password' ? (hidePassword ? 'password' : 'text') : (type || 'text')"
       [placeholder]="isAddress ? 'CL 12 33 24' : (placeholder || '')"
       [attr.min]="min ?? null" [attr.max]="max ?? null" [attr.step]="step ?? null"
@@ -708,8 +951,9 @@
     </mat-form-field>
   </ng-template>
 
-  <!-- `disabled` no se declara: los campos que se bloquean (p. ej. Oficina con
-       ?oficina=) lo hacen deshabilitando su FormControl, no por contexto. -->
+  <!-- `disabled` no se declara: los campos que se bloquean lo hacen deshabilitando
+       su FormControl, no por contexto. Oficina ya NO se bloquea: el candidato la
+       elige (enlace público único, sin ?oficina=). -->
   <ng-template #selectField let-control="control" let-label="label" let-options="options" let-optionsKey="optionsKey"
     let-valueKey="valueKey" let-multiple="multiple" let-formGroup="formGroup"
     let-searchControl="searchControl">

@@ -1,0 +1,13 @@
+.volver {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: #52697a; text-decoration: none; font-size: .88rem;
+}
+.volver:hover { color: #194262; }
+.volver mat-icon { font-size: 16px; width: 16px; height: 16px; }
+
+.buscador { display: flex; gap: 10px; flex-wrap: wrap; }
+.buscador input {
+  flex: 1; min-width: 220px;
+  border: 1px solid #c3d3df; border-radius: 8px;
+  padding: 9px 11px; font-size: .95rem; font-family: inherit;
+}

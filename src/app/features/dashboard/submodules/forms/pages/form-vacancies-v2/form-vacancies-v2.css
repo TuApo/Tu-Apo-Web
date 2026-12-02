@@ -1,0 +1,512 @@
+/* Identidad de tuapo: el verde corporativo (#8dd603) y el verde oscuro (#0f5e15) que ya
+   usan el encabezado y los formularios públicos actuales. El resto de la paleta se deriva
+   de esos dos para que nada se sienta pegado de otro sistema. */
+:host {
+  --verde: #8dd603;
+  --verde-oscuro: #0f5e15;
+  --verde-suave: #F1F9E2;
+  --tinta: #14251A;
+  --gris: #5C6B63;
+  --papel: #F5F7F3;
+  --blanco: #fff;
+  --linea: #DCE3DD;
+  --error: #B3261E;
+  --error-fondo: #FDECEA;
+  --radio: 14px;
+  --sombra: 0 1px 2px rgba(20, 37, 26, .06), 0 8px 24px rgba(20, 37, 26, .06);
+
+  display: block;
+  background: var(--papel);
+  min-height: 100vh;
+  color: var(--tinta);
+  font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+/* ── Barra de pasos ─────────────────────────────────────────────── */
+.barra { position: sticky; top: 0; z-index: 40; background: var(--blanco); border-bottom: 1px solid var(--linea); }
+.barra-in {
+  max-width: 1120px; margin: 0 auto; padding: 12px 16px 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.marca { font-size: 13px; font-weight: 700; color: var(--verde-oscuro); text-transform: uppercase; letter-spacing: .08em; }
+
+/* Los dos logos del enlace único, juntos y separados por una línea fina. Ninguno se deforma
+   (`object-fit`) y ninguno se come la barra (`max-width`); si aun así no cabe todo, las
+   acciones de la derecha bajan a otra línea por el `flex-wrap` de `.barra-in`. */
+.marca-logos { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.marca-logos img { height: 26px; width: auto; max-width: 40vw; object-fit: contain; display: block; }
+.marca-logos img + img { padding-left: 10px; border-left: 1px solid var(--linea); }
+.pill {
+  font-size: 12px; color: var(--verde-oscuro); background: var(--verde-suave);
+  border-radius: 999px; padding: 4px 10px; opacity: 0; transition: opacity .3s;
+}
+.pill.visible { opacity: 1; }
+
+.riel {
+  max-width: 1120px; margin: 0 auto; padding: 10px 16px 12px;
+  display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  /* SIN scroll-snap a propósito: combinado con `behavior: 'smooth'` el navegador CANCELA el
+     desplazamiento y el riel se queda clavado en 0. Rompía las flechas, el arrastre y el
+     centrado del paso activo. El chip activo se centra por código, que da el mismo efecto
+     sin pelearse con el scroll. */
+}
+.riel::-webkit-scrollbar { display: none; }
+.paso-chip {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 7px;
+  border: 1px solid var(--linea); background: var(--blanco); border-radius: 999px;
+  padding: 7px 13px 7px 9px; font: inherit; font-size: 13px; color: var(--gris);
+  white-space: nowrap; cursor: pointer;
+}
+.paso-chip:disabled { opacity: .45; cursor: default; }
+.paso-chip .bolita {
+  width: 20px; height: 20px; border-radius: 50%; background: var(--papel);
+  border: 1px solid var(--linea); display: grid; place-items: center;
+  font-size: 11px; font-weight: 700; color: var(--gris);
+}
+.paso-chip.hecho { border-color: var(--verde); color: var(--verde-oscuro); background: var(--verde-suave); }
+.paso-chip.hecho .bolita { background: var(--verde); border-color: var(--verde); color: var(--verde-oscuro); }
+.paso-chip.activo { border-color: var(--verde-oscuro); color: var(--tinta); font-weight: 700; box-shadow: 0 0 0 3px rgba(141, 214, 3, .25); }
+.paso-chip.activo .bolita { background: var(--verde-oscuro); border-color: var(--verde-oscuro); color: #fff; }
+/* Foto o documento sin subir (18-nov-2026): se pasó por el paso, pero no lleva ✓. */
+.paso-chip.falta { border-color: #E3B341; color: #8A5A00; background: #FFF8E6; }
+.paso-chip.falta .bolita { background: #F5C451; border-color: #E3B341; color: #5C3D00; }
+
+.progreso { height: 4px; background: var(--linea); }
+.progreso span { display: block; height: 100%; background: var(--verde); transition: width .35s ease; }
+
+/* ── Paso "¿Ya se registró antes?" ──────────────────────────────── */
+/* Los dos botones al mismo nivel: buscar no es "lo correcto" y seguir sin código no es
+   "lo raro" — quien viene por primera vez es la mitad de la gente que abre esto. */
+.id-acciones { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 8px; }
+.id-acciones .btn { flex: 1 1 200px; }
+/* Un solo botón no debe ocupar todo el ancho de la tarjeta: leería como una barra. */
+.id-acciones-uno .btn { flex: 0 1 260px; }
+.enlace {
+  border: none; background: none; padding: 0; font: inherit; font-size: 13px;
+  color: var(--verde-oscuro); text-decoration: underline; cursor: pointer;
+}
+
+/* ── Puerta del portal ──────────────────────────────────────────── */
+.portal-puerta { text-align: center; max-width: 520px; margin: 40px auto 0; }
+.portal-puerta h1 { font-size: 24px; font-weight: 800; margin: 0 0 10px; }
+.portal-puerta .btn { margin: 18px auto 0; min-width: 220px; }
+.portal-nota { margin-top: 16px; }
+
+/* Portada de bienvenida (20-nov-2026): lo primero que se ve al abrir el formulario. */
+.bienvenida { max-width: 560px; margin: 32px auto 0; }
+.bienvenida h1 { font-size: 26px; font-weight: 800; margin: 0 0 6px; color: var(--verde-oscuro); }
+.bienvenida-lead { margin: 0 0 14px; font-size: 16px; color: var(--gris); }
+.bienvenida-clave {
+  margin: 0 0 16px; padding: 14px 16px; border-radius: 10px;
+  background: var(--verde-suave); font-size: 16px; line-height: 1.5;
+}
+.bienvenida-clave strong { color: var(--verde-oscuro); }
+.bienvenida-lista { margin: 0 0 20px; padding-left: 20px; display: grid; gap: 6px; font-size: 15px; }
+.bienvenida .btn { display: block; width: 100%; max-width: 320px; margin: 0 auto; }
+.bienvenida-nota { margin-top: 16px; text-align: center; }
+
+/* ── Contenido ──────────────────────────────────────────────────── */
+.shell { max-width: 1120px; margin: 0 auto; padding: 20px 16px 150px; }
+.tarjeta {
+  background: var(--blanco); border: 1px solid var(--linea);
+  border-radius: var(--radio); box-shadow: var(--sombra); padding: 22px 18px;
+}
+.titulo-paso { font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -.01em; }
+.contador { font-size: 13px; color: var(--gris); margin: 4px 0 20px; }
+
+.rejilla { display: grid; grid-template-columns: 1fr; gap: 0 18px; }
+.campo { margin-bottom: 18px; }
+.etiqueta { display: block; font-weight: 600; font-size: 15px; margin-bottom: 4px; }
+.req { color: var(--error); }
+.ayuda { margin: 0 0 8px; font-size: 13px; color: var(--gris); }
+
+.control {
+  width: 100%; font: inherit; font-size: 16px; color: var(--tinta); background: var(--blanco);
+  border: 1.5px solid var(--linea); border-radius: 10px; padding: 13px 14px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.control:focus { outline: none; border-color: var(--verde-oscuro); box-shadow: 0 0 0 4px rgba(141, 214, 3, .25); }
+.control:disabled { background: #F1F3F1; color: #98A29B; }
+select.control {
+  appearance: none; padding-right: 38px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%235C6B63' d='M1 1.5 6 6.5l5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 14px center;
+}
+textarea.control { resize: vertical; }
+.trio { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 8px; }
+
+/* Varias respuestas: casillas grandes, pensadas para el dedo en un celular */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  font: inherit; font-size: 14px; border: 1.5px solid var(--linea); background: var(--blanco);
+  color: var(--gris); border-radius: 999px; padding: 9px 15px; cursor: pointer;
+}
+.chip.on { border-color: var(--verde); background: var(--verde-suave); color: var(--verde-oscuro); font-weight: 600; }
+
+.check { display: flex; align-items: flex-start; gap: 9px; font-size: 14px; color: var(--gris); margin-top: 8px; }
+.check input { width: 20px; height: 20px; flex: 0 0 auto; margin-top: 1px; accent-color: var(--verde-oscuro); }
+.check.destacado {
+  background: var(--verde-suave); border: 1px solid var(--verde);
+  border-radius: 10px; padding: 14px; font-size: 15px; color: var(--tinta);
+}
+.edad { background: var(--verde-suave); border-radius: 10px; padding: 12px 14px; font-size: 15px; margin-top: 10px; }
+.edad b { font-size: 18px; }
+
+.aviso {
+  margin-bottom: 18px; padding: 14px; border-radius: 10px;
+  border: 1px solid #F3C6C1; background: var(--error-fondo); color: var(--error); font-size: 14px;
+}
+.aviso ul { margin: 8px 0 0; padding-left: 18px; }
+.aviso p { margin: 6px 0 0; }
+.aviso .enlace { margin-top: 8px; }
+/* 25-nov-2026: aviso que es un paso a seguir (fin de la primera parte), no un error. */
+.aviso.aviso-ok { border-color: var(--verde); background: var(--verde-suave); color: var(--tinta, #1F2A24); }
+.aviso.aviso-ok strong { color: var(--verde-oscuro); }
+.legal {
+  max-height: 230px; overflow-y: auto; border: 1px solid var(--linea);
+  border-radius: 10px; padding: 14px; font-size: 13.5px; color: var(--gris); margin-bottom: 18px;
+}
+.legal strong { color: var(--tinta); }
+
+.bloque { border: 1px solid var(--linea); border-radius: 12px; padding: 14px; margin: 0 0 16px; }
+.bloque legend { font-weight: 700; font-size: 15px; padding: 0 6px; }
+
+/* ── Resumen ────────────────────────────────────────────────────── */
+.resumen { border: 1px solid var(--linea); border-radius: 12px; overflow: hidden; margin-bottom: 18px; }
+.resumen-bloque { border-bottom: 1px solid var(--linea); }
+.resumen-bloque:last-child { border-bottom: none; }
+.resumen-cab {
+  display: flex; justify-content: space-between; align-items: center;
+  background: var(--papel); padding: 10px 14px; font-size: 14px; font-weight: 700;
+}
+.resumen-cab button {
+  background: none; border: none; color: var(--verde-oscuro); font: inherit;
+  font-size: 13px; text-decoration: underline; cursor: pointer;
+}
+.resumen dl { margin: 0; padding: 10px 14px; display: grid; grid-template-columns: 1fr; gap: 6px; font-size: 14px; }
+.resumen dt { color: var(--gris); font-size: 12.5px; }
+.resumen dd { margin: 0 0 6px; font-weight: 500; word-break: break-word; }
+
+/* ── Navegación ─────────────────────────────────────────────────── */
+.nav {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+  background: var(--blanco); border-top: 1px solid var(--linea);
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  display: flex; gap: 10px; max-width: 1120px; margin: 0 auto;
+}
+.btn {
+  flex: 1; font: inherit; font-weight: 700; font-size: 16px;
+  border-radius: 999px; padding: 15px 18px; border: 1.5px solid transparent; cursor: pointer;
+}
+.btn-atras { background: var(--blanco); border-color: var(--linea); color: var(--gris); flex: 0 0 38%; }
+.btn-atras:disabled { opacity: .4; }
+.btn-sigue { background: var(--verde); color: var(--verde-oscuro); }
+.btn-enviar { background: var(--verde-oscuro); color: #fff; }
+.btn:disabled { opacity: .6; cursor: default; }
+.btn:active { transform: scale(.99); }
+
+/* ── Pantalla final ─────────────────────────────────────────────── */
+.exito { text-align: center; padding: 40px 20px; }
+.exito h1 { font-size: 24px; margin: 0 0 10px; }
+.marca-ok {
+  width: 64px; height: 64px; border-radius: 50%; background: var(--verde);
+  color: var(--verde-oscuro); display: grid; place-items: center;
+  font-size: 34px; margin: 0 auto 18px;
+}
+
+@media (min-width: 900px) {
+  .shell { padding-bottom: 120px; }
+  .tarjeta { padding: 30px 34px; }
+  .titulo-paso { font-size: 26px; }
+  .rejilla { grid-template-columns: 1fr 1fr; }
+  .campo.completo { grid-column: 1 / -1; }
+  .resumen dl { grid-template-columns: 1fr 1fr; gap: 6px 24px; }
+  .nav { position: static; border: none; background: none; padding: 20px 0 0; }
+  .btn { flex: 0 0 auto; min-width: 180px; }
+}
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ── Listas con búsqueda ────────────────────────────────────────── */
+/* Cada lista es un campo donde se escribe para filtrar. La flecha de la derecha
+   despliega SIEMPRE el listado completo, para quien prefiere mirar todo antes de elegir. */
+.combo { position: relative; }
+.combo-inp { padding-right: 44px; }
+.combo-flecha {
+  position: absolute; top: 0; right: 0; height: 100%; width: 42px;
+  border: none; background: none; color: var(--gris); font-size: 15px;
+  cursor: pointer; border-radius: 0 10px 10px 0;
+}
+.combo-flecha:hover:not(:disabled) { background: var(--papel); }
+.combo-flecha:disabled { opacity: .4; cursor: default; }
+.combo-lista {
+  position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px);
+  max-height: 260px; overflow-y: auto; background: var(--blanco);
+  border: 1px solid var(--linea); border-radius: 12px;
+  box-shadow: 0 12px 28px rgba(20, 37, 26, .16);
+}
+.combo-item { padding: 12px 14px; font-size: 15px; cursor: pointer; border-bottom: 1px solid #F1F4F1; }
+.combo-item:last-child { border-bottom: none; }
+.combo-item:hover { background: var(--verde-suave); }
+.combo-vacio { padding: 12px 14px; font-size: 14px; color: var(--gris); }
+
+/* ── Campo con error ────────────────────────────────────────────── */
+/* Rojo en el borde y el detalle justo debajo: el aviso de arriba dice QUÉ falta,
+   esto dice DÓNDE y POR QUÉ, sin que la persona tenga que buscarlo. */
+.control.malo,
+.trio.malo .control {
+  border-color: var(--error);
+  background: var(--error-fondo);
+}
+.control.malo:focus,
+.trio.malo .control:focus { box-shadow: 0 0 0 4px rgba(179, 38, 30, .18); }
+/* Cotejo en vivo de los dos números de documento. Va debajo del campo, no en la lista de
+   arriba: es una respuesta inmediata a lo que se está tecleando, no un error del paso. */
+.cotejo { margin: 6px 0 0; font-size: 13px; font-weight: 600; color: var(--verde-oscuro); }
+.cotejo-mal { color: var(--gris); font-weight: 500; }
+.control.ok { border-color: var(--verde); }
+
+.error-campo {
+  margin: 6px 0 0; font-size: 13px; color: var(--error); font-weight: 500;
+}
+
+/* ── Barra: estado del guardado y retomar ───────────────────────── */
+.barra-acciones { display: flex; align-items: center; gap: 10px; }
+.pill.servidor { opacity: 1; }
+.pill.servidor.error { background: var(--error-fondo); color: var(--error); }
+.btn-retomar {
+  font: inherit; font-size: 12.5px; font-weight: 600;
+  border: 1px solid var(--linea); background: var(--blanco); color: var(--verde-oscuro);
+  border-radius: 999px; padding: 6px 12px; cursor: pointer; white-space: nowrap;
+}
+.btn-retomar:hover { background: var(--verde-suave); }
+/* Por defecto manda el rótulo largo; en móvil se cambia por el corto (ver más abajo). */
+.rotulo-corto { display: none; }
+
+/* ── Bandera de "ya puede ir a contratación" ────────────────────── */
+.bandera {
+  display: flex; gap: 12px; align-items: flex-start;
+  background: var(--verde-suave); border: 1px solid var(--verde);
+  border-radius: 12px; padding: 14px 16px; margin-bottom: 18px;
+}
+.bandera-ok {
+  flex: 0 0 28px; height: 28px; border-radius: 50%;
+  background: var(--verde); color: var(--verde-oscuro);
+  display: grid; place-items: center; font-size: 16px; font-weight: 700;
+}
+.bandera b { font-size: 15px; color: var(--verde-oscuro); }
+.bandera p { margin: 4px 0 0; font-size: 13.5px; color: var(--gris); }
+
+/* Aviso ámbar: la persona SÍ está, pero no podemos mandarle código. No es un error suyo, así
+   que no va en rojo —el rojo se reserva para lo que hay que corregir—. Va DESPUÉS de `.bandera`
+   a propósito: las dos reglas tienen la misma especificidad y gana la última. */
+.bandera-aviso { background: #FFF8E1; border-color: #E6C34A; }
+.bandera-aviso .bandera-ok { background: #E6C34A; color: #4A3B00; }
+
+/* El riel se arrastra: se marca con el cursor para que se note que se puede mover. */
+.riel { cursor: grab; }
+.riel:active { cursor: grabbing; }
+/* Degradado en los bordes: pista visual de que hay más pasos fuera de la vista. */
+.barra { position: sticky; top: 0; }
+.riel-marco {
+  position: relative;
+  /* Mismo ancho que el riel: si no, las flechas se van al borde de la pantalla y quedan
+     desalineadas del contenido en monitores anchos. */
+  max-width: 1120px; margin: 0 auto;
+}
+.riel-marco::before,
+.riel-marco::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 28px; pointer-events: none; z-index: 2;
+}
+.riel-marco::before { left: 0; background: linear-gradient(90deg, var(--blanco), transparent); }
+.riel-marco::after { right: 0; background: linear-gradient(270deg, var(--blanco), transparent); }
+
+/* ── Fotos y documentos ─────────────────────────────────────────── */
+.captura {
+  display: flex; gap: 14px; align-items: flex-start;
+  border: 1.5px solid var(--linea); border-radius: 12px; padding: 14px; margin-bottom: 14px;
+}
+.captura.lista { border-color: var(--verde); background: var(--verde-suave); }
+.captura-vista {
+  flex: 0 0 92px; height: 92px; border-radius: 10px; background: var(--papel);
+  border: 1px dashed var(--linea); display: grid; place-items: center; overflow: hidden;
+}
+.captura-vista img { width: 100%; height: 100%; object-fit: cover; }
+.captura-icono { font-size: 30px; }
+.captura-icono.en-ficha { color: var(--verde-oscuro); font-weight: 800; }
+/* «¿Se la tomaron en la oficina? Actualizar» (18-nov-2026). */
+.refrescar-ficha { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; margin: -2px 0 14px; font-size: 13px; color: var(--gris); }
+.refrescar-ficha .enlace:disabled { color: var(--gris); text-decoration: none; cursor: default; }
+.refrescar-ficha .ayuda { flex-basis: 100%; margin: 0; }
+.captura-cuerpo h3 { font-size: 15px; margin: 0 0 2px; }
+.captura-botones { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.btn-captura {
+  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  background: var(--verde); color: var(--verde-oscuro); border: none;
+  border-radius: 999px; padding: 9px 16px;
+}
+.btn-captura.secundario { background: var(--blanco); border: 1.5px solid var(--linea); color: var(--gris); }
+.btn-quitar {
+  background: none; border: none; color: var(--gris); text-decoration: underline;
+  font: inherit; font-size: 13px; cursor: pointer; padding: 0;
+}
+
+/* ── Cámara a pantalla completa ─────────────────────────────────── */
+.camara {
+  position: fixed; inset: 0; z-index: 90; background: #000;
+  display: grid; place-items: center;
+}
+.camara video { width: 100%; height: 100%; object-fit: cover; }
+/* Cámara frontal: la vista en vivo se ve como un espejo (solo CSS; la foto se guarda sin espejo). */
+.camara video.espejo { transform: scaleX(-1); }
+/* El marco marca la zona que se recorta: fuera queda oscurecido para que se vea qué entra. */
+.camara-guia {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 86vw; max-width: 720px; aspect-ratio: 85.6 / 54;
+  border: 3px solid var(--verde); border-radius: 12px;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .55);
+}
+/*
+ * Óvalo de la FOTO DE CARNÉ (4-nov). Antes medía 62vh y quien lo llenaba con la cara quedaba
+ * tan cerca que el recorte 3x4 no alcanzaba a meter cabeza + hombros: la foto salía con la
+ * cara deformada y la IA la rechazaba ("no centrado, no de frente, encuadre"). El recorte
+ * reserva el 58 % del alto para la cabeza y en vertical el 3x4 más alto mide 4/3 del ancho:
+ * la cabeza cabe hasta ~77vw. Con margen, 64vw (o 48vh en pantallas apaisadas).
+ * Va un poco por encima del centro, y debajo la silueta de los hombros.
+ */
+/* Documento: recuadro blanco punteado mientras la cédula no encaja; verde cuando sí. */
+.camara-guia.doc { border-color: #fff; border-style: dashed; transition: border-color .15s; }
+.camara-guia.doc.ok { border-color: #22c55e; border-style: solid; border-width: 4px; }
+.camara-encuadre {
+  position: absolute; bottom: calc(92px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  margin: 0; color: #fff; font-size: 14px; text-align: center; line-height: 1.35;
+  background: rgba(0, 0, 0, .65); padding: 10px 16px; border-radius: 14px; width: max-content; max-width: 88vw;
+}
+.camara-encuadre.ok { background: rgba(21, 128, 61, .9); }
+.camara-encuadre.error { background: rgba(185, 28, 28, .9); }
+.camara-botones .btn:disabled { opacity: .45; cursor: not-allowed; }
+.camara-guia.rostro {
+  width: auto; height: min(64vw, 48vh); aspect-ratio: 0.78; border-radius: 50%;
+  top: 44%;
+}
+.camara-guia.rostro::after {
+  content: ''; position: absolute; left: -62%; right: -62%; top: 94%; height: 70%;
+  border: 3px solid var(--verde); border-bottom: none;
+  border-radius: 50% 50% 0 0 / 70% 70% 0 0; pointer-events: none;
+}
+.camara-ayuda {
+  position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+  margin: 0; color: #fff; font-size: 14px; text-align: center;
+  background: rgba(0, 0, 0, .55); padding: 10px 16px; border-radius: 999px; max-width: 88vw;
+}
+.camara-botones {
+  position: absolute; bottom: calc(20px + env(safe-area-inset-bottom));
+  left: 50%; transform: translateX(-50%); display: flex; gap: 12px;
+}
+.camara-botones .btn { min-width: 150px; }
+
+/* Flechas del riel: en escritorio nadie adivina que la barra se arrastra. */
+.riel-flecha {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+  width: 30px; height: 30px; border-radius: 50%;
+  border: 1px solid var(--linea); background: var(--blanco); color: var(--verde-oscuro);
+  font: inherit; font-size: 19px; line-height: 1; cursor: pointer;
+  display: grid; place-items: center; box-shadow: 0 2px 8px rgba(20, 37, 26, .12);
+}
+.riel-flecha:hover { background: var(--verde-suave); }
+.riel-flecha.izq { left: 4px; }
+.riel-flecha.der { right: 4px; }
+.riel-marco::before { left: 30px; }
+.riel-marco::after { right: 30px; }
+@media (max-width: 700px) {
+  /* Los botones van AL LADO del logo, no debajo: la barra es lo primero que se ve y partirla
+     en dos filas gastaba un tercio de la pantalla del celular antes de la primera pregunta.
+     Para que quepan, los logos se encogen y los rótulos se acortan. */
+  .barra-in { flex-wrap: nowrap; gap: 6px; padding: 10px 12px 0; }
+  .marca-logos { gap: 5px; flex-shrink: 1; min-width: 0; }
+  .marca-logos img { height: 18px; max-width: 32vw; }
+  .marca-logos img + img { padding-left: 5px; }
+  .marca { font-size: 11px; letter-spacing: .04em; }
+  .barra-acciones { gap: 6px; flex-shrink: 0; }
+  .btn-retomar { font-size: 11.5px; padding: 6px 10px; }
+  .rotulo-largo { display: none; }
+  .rotulo-corto { display: inline; }
+  /* La píldora de estado se queda sin sitio junto a los dos botones; el aviso de guardado
+     ya lo da el propio riel al avanzar. */
+  .pill { display: none; }
+  /* En el celular sobra: ahí el riel se desliza con el dedo. */
+  .riel-flecha { display: none; }
+  .riel-marco::before { left: 0; }
+  .riel-marco::after { right: 0; }
+}
+
+/* ── Dirección guiada (RF-009 / RF-036) ─────────────────────────── */
+/* Las cajas de números son estrechas a propósito: una placa tiene dos o tres cifras, y
+   un campo ancho invita a escribir la dirección entera dentro, que es lo que se quiere
+   evitar. En el móvil la fila se envuelve sola. */
+.dir { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dir .dir-via { flex: 0 0 auto; min-width: 130px; }
+.dir .dir-n { flex: 0 0 68px; width: 68px; text-align: center; }
+/* 24-nov [direcciones]: los números llevan letra y «BIS» («12A BIS B»): mayúsculas y N1/N2 más anchos. */
+.dir .dir-n { text-transform: uppercase; }
+.dir .dir-n-largo { flex: 0 0 96px; width: 96px; }
+.dir .dir-sep { font-weight: 700; color: var(--gris, #5C6B63); padding: 0 2px; }
+.dir .dir-comp { flex: 1 1 180px; min-width: 150px; }
+.dir-vista { margin: 6px 0 0; font-size: 13px; color: var(--gris, #5C6B63); }
+.dir-vista b { color: inherit; }
+
+/* ── Avisos por campo ───────────────────────────────────────────── */
+.aviso-campo { margin: 6px 0 0; font-size: 13px; color: #8A5A00; }
+.ok-campo { margin: 6px 0 0; font-size: 13px; color: #1F7A48; }
+
+/* ── Ejemplos de foto correcta / incorrecta (RF-023) ────────────── */
+.ejemplos { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 10px; }
+.ejemplos .ej { margin: 0; width: 88px; text-align: center; }
+.ejemplos .ej svg { width: 100%; height: auto; display: block; border-radius: 6px; }
+.ejemplos .ej figcaption { font-size: 11px; line-height: 1.25; margin-top: 4px; }
+.ejemplos .ej-si { color: #1F7A48; }
+.ejemplos .ej-no { color: #A33A3A; }
+
+/* ── Soporte documental de cada hijo (RF-048) ───────────────────── */
+.soporte { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #D8E0DA; }
+.soporte-tit { display: block; font-weight: 600; font-size: 14px; margin-bottom: 2px; }
+
+/* ── Credenciales de la cuenta recién creada ────────────────────── */
+/* Se enmarcan a propósito: es el único momento en que la persona ve su clave, así que
+   tiene que destacar sobre el resto del mensaje de éxito. */
+.credenciales {
+  margin: 18px 0;
+  padding: 16px 18px;
+  border: 1px solid #C9D8CE;
+  border-left: 4px solid var(--verde-oscuro, #2C6B4F);
+  border-radius: 8px;
+  background: #F4F8F5;
+  text-align: left;
+}
+.credenciales h2 { margin: 0 0 10px; font-size: 16px; }
+.credenciales dl { margin: 0 0 10px; display: grid; gap: 6px; }
+.credenciales dl > div { display: flex; gap: 10px; align-items: baseline; }
+.credenciales dt { min-width: 92px; font-size: 13px; color: var(--gris, #5C6B63); }
+.credenciales dd {
+  margin: 0; font-weight: 700; font-size: 17px; letter-spacing: .02em;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+.credenciales .btn { display: inline-block; margin-top: 6px; text-decoration: none; }
+/* 20-nov-2026: mensaje final «ingrese y valide sus datos» + enlace visible a la plataforma. */
+.credenciales h2 { font-size: 18px; color: var(--verde-oscuro, #0f5e15); }
+.credenciales .validar { margin: 0 0 12px; font-size: 15px; line-height: 1.5; }
+.credenciales .plataforma-enlace { margin: 0 0 8px; font-size: 14px; }
+.credenciales .plataforma-enlace a { font-weight: 700; color: var(--verde-oscuro, #0f5e15); word-break: break-all; }
+.credenciales dd { overflow-wrap: anywhere; }
+/* En celular la etiqueta va encima: el correo completo cabe en una línea en vez de partirse. */
+@media (max-width: 480px) {
+  .credenciales dl > div { flex-direction: column; gap: 0; }
+  .credenciales dd { font-size: 16px; }
+  /* El correo, algo más chico: casi siempre cabe entero; si no, se parte por la «@». */
+  .credenciales dd.usuario { font-size: 15px; letter-spacing: 0; }
+}

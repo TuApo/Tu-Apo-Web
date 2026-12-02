@@ -16,6 +16,7 @@ import { PDFDocument } from 'pdf-lib';
 import { firstValueFrom, of } from 'rxjs';
 import { take, catchError } from 'rxjs/operators';
 import { CandidateS } from '../../../../../../shared/services/candidate-s/candidate-s';
+import { ParametrizacionS } from '../../services/parametrizacion/parametrizacion-s';
 
 interface CandidateData {
   primer_nombre?: string;
@@ -78,6 +79,11 @@ export class Firma implements OnInit {
   // Mostrar nombre completo cuando exista el registro
   nombreCompleto: string | null = null;
 
+  // Catálogo de tipos de documento (mismo que usa el formulario de contratación).
+  tiposDoc: { codigo: string; descripcion: string }[] = [
+    { codigo: 'CC', descripcion: 'Cédula de Ciudadanía (CC)' },
+  ];
+
   // Estado: firma guardada exitosamente
   firmaSaved = false;
 
@@ -130,9 +136,16 @@ export class Firma implements OnInit {
     // una promesa no se repinta hasta el siguiente evento (de ahí el "tocó
     // darle dos veces a consultar").
     private cdr: ChangeDetectorRef,
+    private parametrizacionS: ParametrizacionS,
   ) {
     this.form = this.fb.group({
-      numeroCedula: ['', [Validators.required, Validators.pattern(/^\d{5,15}$/)]],
+      // La búsqueda va por `prefill-by-document`, la vía anónima: exige tipo de
+      // documento y fecha de expedición además del número. La fecha es el segundo
+      // factor de titularidad — sin ella bastaría conocer una cédula para sacar la
+      // firma, la huella y el expediente de cualquiera.
+      tipoDoc: ['CC', Validators.required],
+      numeroCedula: ['', [Validators.required, Validators.pattern(/^[Xx]?\d{5,15}$/)]],
+      fechaExpedicion: ['', Validators.required],
       firmaBase64: [''],
       consentimientoBiometrico: [false, Validators.requiredTrue],
       versionConsentimiento: ['v1.0-2026'],
@@ -192,6 +205,11 @@ export class Firma implements OnInit {
 
     // Consentimiento: autocompletar UserAgent
     this.form.patchValue({ userAgent: navigator.userAgent });
+
+    this.parametrizacionS.tiposIdentificacion().subscribe(tipos => {
+      this.tiposDoc = tipos;
+      this.cdr.markForCheck();
+    });
   }
 
   // ────────────────── HELPERS COMUNES ──────────────────
@@ -320,9 +338,21 @@ export class Firma implements OnInit {
   // ---------- Búsqueda ----------
   async buscarCedula(): Promise<void> {
     const numeroCedula = (this.form.value.numeroCedula || '').toString().trim();
+    const tipoDoc = (this.form.value.tipoDoc || 'CC').toString().trim();
+    const fechaExpedicion = this.aIsoFecha(this.form.value.fechaExpedicion);
+
     if (this.f.numeroCedula.invalid) {
       this.f.numeroCedula.markAsTouched();
       Swal.fire('Error', 'Por favor, ingresa una cédula válida.', 'error');
+      return;
+    }
+    if (!fechaExpedicion) {
+      this.f.fechaExpedicion.markAsTouched();
+      Swal.fire(
+        'Falta la fecha de expedición',
+        'Escribe la fecha de expedición del documento tal como aparece en él. La pedimos para confirmar que el documento es tuyo.',
+        'error'
+      );
       return;
     }
 
@@ -351,7 +381,11 @@ export class Firma implements OnInit {
       didOpen: () => Swal.showLoading()
     });
 
-    this.candidateS.getCandidatoPorDocumento(numeroCedula, true).subscribe({
+    // incluirBiometria=1: la firma y la huella ya guardadas se necesitan para armar
+    // los PDFs. Llegan como data: URI dentro de esta misma respuesta.
+    this.candidateS
+      .getPrefillPorDocumento(tipoDoc, numeroCedula, fechaExpedicion, true)
+      .subscribe({
       next: (res: any) => {
         Swal.close();
         this.searching = false;
@@ -384,18 +418,42 @@ export class Firma implements OnInit {
         this.candidatoData = null;
         this.cdr.markForCheck();
 
+        // 404 = o el documento no está registrado, o la fecha de expedición no coincide.
+        // El backend NO distingue los dos casos a propósito (si lo hiciera, se podría usar
+        // este formulario para averiguar qué cédulas están registradas), así que acá
+        // tampoco se adivina: se nombran las dos posibilidades.
+        if (err?.status === 404) {
+          Swal.fire(
+            'No encontramos tus datos',
+            'Revisa el tipo de documento, el número y la fecha de expedición: los tres tienen que coincidir con lo que registraste. Si estás seguro de que están bien, consulta con el administrador.',
+            'info'
+          );
+          return;
+        }
+
         const msg: string =
           err?.error?.message ||
           err?.message ||
           'No fue posible realizar la búsqueda. Intenta de nuevo.';
-
-        if (/no se encontraron datos/i.test(msg)) {
-          Swal.fire('Cédula no encontrada', 'Procede a llenar el formulario con los datos por favor.', 'success');
-        } else {
-          Swal.fire('Error', msg, 'error');
-        }
+        Swal.fire('Error', msg, 'error');
       }
     });
+  }
+
+  /**
+   * Normaliza a `YYYY-MM-DD`, que es lo que espera `fecha_expedicion`. Se usa la fecha
+   * LOCAL y no `toISOString()`, que convierte a UTC y en Colombia (UTC-5) devolvía el día
+   * anterior para cualquier fecha elegida antes de las 7 p. m.
+   */
+  private aIsoFecha(v: any): string {
+    if (!v) return '';
+    if (v instanceof Date && !isNaN(v.getTime())) {
+      const mm = String(v.getMonth() + 1).padStart(2, '0');
+      const dd = String(v.getDate()).padStart(2, '0');
+      return `${v.getFullYear()}-${mm}-${dd}`;
+    }
+    const s = String(v).trim();
+    return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.substring(0, 10) : '';
   }
 
   // ══════════════════════════════════════════════════════════

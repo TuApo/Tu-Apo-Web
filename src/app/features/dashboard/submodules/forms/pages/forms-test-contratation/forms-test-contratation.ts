@@ -1,10 +1,11 @@
-import {  Component, Inject, OnInit, Optional, PLATFORM_ID, ViewChild, ChangeDetectorRef, AfterViewInit, OnDestroy, Injectable , ChangeDetectionStrategy } from '@angular/core';
+import {  Component, Inject, OnInit, Optional, PLATFORM_ID, ViewChild, ChangeDetectorRef, AfterViewInit, OnDestroy, Injectable , ChangeDetectionStrategy, inject } from '@angular/core';
 import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { FormBuilder, FormGroup, Validators, FormControl, FormArray, ReactiveFormsModule, AbstractControl, ValidatorFn, ValidationErrors } from '@angular/forms';
 import { MatStepper, MatStepperModule } from '@angular/material/stepper';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatButtonModule } from '@angular/material/button';
 import { MatInputModule } from '@angular/material/input';
+import { MAT_FORM_FIELD_DEFAULT_OPTIONS } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { MatAutocompleteModule, MatAutocompleteSelectedEvent } from '@angular/material/autocomplete';
 import { MatDatepickerModule } from '@angular/material/datepicker';
@@ -27,7 +28,13 @@ import { DocumentManagementS } from '../../../../../../shared/services/document-
 import { CandidatoNewS } from '../../../../../../shared/services/candidato-new/candidato-new-s';
 import { CapturaCedula } from '../../../../../../shared/components/captura-cedula/captura-cedula';
 import { CapturaFoto } from '../../../../../../shared/components/captura-foto/captura-foto';
+import { OficinasSeleccionService } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.service';
+import { OpcionesOficina } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.util';
 import { PoliciesModal } from '../../components/policies-modal/policies-modal';
+import { detectarDominioEnUsuario } from './email-warning.util';
+import {
+  ResultadoCredencial, SolicitudCodigo, anexarConCodigo, leerAgregarCredenciales, leerSolicitudCodigo, pasosCodigoConSwal,
+} from '../../../../../../shared/services/credencial-codigo/credencial-codigo.util';
 
 // Claves con prefijo propio. Antes la guardia del borrador vivía en
 // 'numeroCedula', la MISMA clave que escribe form-vacancies.ts:527; si la
@@ -76,6 +83,12 @@ const MAX_HIJOS = 10;
 // celular pasa de 10 MB con facilidad.
 const MAX_ARCHIVO_MB = 50;
 const MIME_PDF = new Set(['application/pdf', 'application/x-pdf', 'application/acrobat']);
+// RF-048: el soporte del hijo (registro civil / TI) puede ser PDF o imagen escaneada.
+const MIME_SOPORTE_HIJO = new Set([
+  'application/pdf', 'application/x-pdf', 'application/acrobat',
+  'image/jpeg', 'image/jpg', 'image/png',
+]);
+const EXT_SOPORTE_HIJO = /\.(pdf|jpe?g|png)$/i;
 
 const OPCION_BINARIA = [{ value: 'SI', display: 'SÍ' }, { value: 'NO', display: 'NO' }];
 const PARENT_STATUS_OPTIONS = [
@@ -85,31 +98,9 @@ const PARENT_STATUS_OPTIONS = [
 ];
 const MOTIVO_RETIRO_OPTIONS = ['VOLUNTARIO', 'TERMINACION DE CONTRATO', 'ABANDONO DE CARGO'];
 
-// Fuente de verdad: gestion_admin.Sede == NUMERO_POR_OFICINA del backend
-// (GET /gestion_contratacion/oficinas/). Toda oficina de esta lista TIENE
-// rango de numeracion de contratos; si se agrega una que no lo tenga, el
-// backend rechaza el guardado con 400.
-const OFICINAS = [
-  'ADMINISTRATIVOS',
-  'ANDES',
-  'BOSA',
-  'CARTAGENITA',
-  'FACA_PRIMERA',
-  'FACA_PRINCIPAL',
-  'FONTIBÓN',
-  'FORANEOS',
-  'FUNZA',
-  'MADRID',
-  'MONTE_VERDE',
-  'ROSAL',
-  'SOACHA',
-  'SOTAQUIRA',
-  'SUBA',
-  'TOCANCIPÁ',
-  'USME',
-  'VIRTUAL',
-  'ZIPAQUIRÁ',
-];
+// Oficinas: ya no hay lista fija aquí. Salen de GET /gestion_admin/sedes/public/?seleccion=1
+// (pedido #3: sin ANDES ni MONTE_VERDE), con respaldo a la lista de siempre sin esas dos
+// (`OFICINAS_RESPALDO`). Ver `oficinas` y `cargarOficinas()` en el componente.
 
 /**
  * Reglas de número de documento POR TIPO. Este par (tipo, número) es la llave
@@ -195,7 +186,14 @@ export class CustomDateAdapter extends NativeDateAdapter {
         }
       }
     },
-    { provide: MAT_DATE_LOCALE, useValue: 'es-CO' }
+    { provide: MAT_DATE_LOCALE, useValue: 'es-CO' },
+    // Varios hints/errores ocupan 2-3 líneas y con el subscript "fixed" de
+    // Material (reserva exactamente 1 línea) el texto se pintaba ENCIMA de la
+    // fila siguiente. "dynamic" hace crecer el campo y nada se superpone.
+    {
+      provide: MAT_FORM_FIELD_DEFAULT_OPTIONS,
+      useValue: { appearance: 'outline', subscriptSizing: 'dynamic' }
+    }
   ],
 })
 
@@ -221,6 +219,9 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
 
   /** Envío en curso: bloquea el botón para que no salgan dos registros. */
   enviando = false;
+  // RF-024/025: bloquea "Siguiente" mientras se persiste el paso (evita doble-clic y el
+  // avance optimista antes de confirmar el guardado en BD).
+  guardandoPaso = false;
 
   /** `cedula|correo` para el que ya se intentó crear la cuenta de acceso. */
   private usuarioRegistradoPara = '';
@@ -239,6 +240,17 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   numeroCedula = '';
   datos: any[] = []; // Colombia JSON
   uploadedFiles: { [key: string]: { file: File | string; fileName: string } | undefined } = {};
+  // RF-048: soporte documental por hijo (índice de fila → archivo en memoria; se sube al finalizar
+  // con owner_id = documento del hijo y typeName = SOPORTE_HIJO). Independiente por hijo.
+  soportesHijo: { [i: number]: { file: File; fileName: string } | undefined } = {};
+  // Estado de carga recuperado del prefill (reingreso), por índice de hijo / hoja de vida.
+  soporteHijoPrefill: { [i: number]: { cargado: boolean; nombre: string } } = {};
+  hojaVidaPrefill: { cargado: boolean; nombre: string } = { cargado: false, nombre: '' };
+  private soportesHijoSubidos = new Set<number>();
+  // RF-050: evita re-subir un mismo archivo (p. ej. la hoja de vida) si se finaliza dos veces
+  // en la misma sesión (los archivos no se persisten en el borrador, así que el reingreso no
+  // trae ninguno y no puede duplicar).
+  private archivosSubidos = new Set<string>();
 
   // Catalogs (Public properties for HTML access)
   tipoDocs: any[] = [];
@@ -247,9 +259,48 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   estadosCiviles: any[] = [];
   listamanos: any[] = [];
   listaParentescosFamiliares: string[] = [];
+  // RF-046: tipos de documento del dependiente (RC/TI/CC/CE) — catálogo TIPOS_DOC_DEPENDIENTE.
+  tiposDocDependiente: { codigo: string; descripcion: string }[] = [];
   Ocupacion: string[] = [];
+  // RF-047: lista PARALELA de ocupación del hijo/dependiente, con rango de edad parametrizable.
+  // Se deriva del MISMO catálogo OCUPACIONES (sin tocar `Ocupacion` string[] que usan los otros
+  // 8 selects). edadMin/edadMax vienen del JSON del catálogo (edad_minima/edad_maxima); si están
+  // ausentes = sin cota (retrocompatible hasta que negocio apruebe el catálogo definitivo).
+  ocupacionesHijo: { codigo: string; descripcion: string; edadMin: number | null; edadMax: number | null; orden: number }[] = [];
   listaEscolaridad: string[] = [];
-  tallas: string[] = [];
+  // RF-014/016 (solo presentación): el GRADO se muestra con nombre legible y "Sin estudio"
+  // va primero, pero el `value` guardado sigue siendo el código del catálogo
+  // CATALOGO_NIVELES_ESCOLARIDAD ('1'..'11','SIN ESTUDIOS','OTROS'). No cambia backend ni BD.
+  listaEscolaridadOpts: { codigo: string; label: string }[] = [];
+  private static readonly GRADO_ESCOLARIDAD_LABEL: Record<string, string> = {
+    'SIN ESTUDIOS': 'Sin estudio', '1': 'Primero', '2': 'Segundo', '3': 'Tercero',
+    '4': 'Cuarto', '5': 'Quinto', '6': 'Sexto', '7': 'Séptimo', '8': 'Octavo',
+    '9': 'Noveno', '10': 'Décimo', '11': 'Undécimo', 'OTROS': 'Otros',
+  };
+  private static readonly GRADO_ESCOLARIDAD_ORDEN = [
+    'SIN ESTUDIOS', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', 'OTROS',
+  ];
+  // RF-017: opciones de "Nivel de educación superior" (aparecen al elegir 'Otros' en el grado).
+  // Catálogo definitivo pendiente de validación → hardcodeado provisional. El `codigo` va en
+  // MAYÚSCULAS porque el payload se envía en mayúsculas; así el prefill vuelve a casar el valor
+  // guardado en `estudios_extra`. La etiqueta legible es solo presentación.
+  readonly nivelSuperiorOpts: { codigo: string; label: string }[] = [
+    { codigo: 'TÉCNICO', label: 'Técnico' },
+    { codigo: 'TECNÓLOGO', label: 'Tecnólogo' },
+    { codigo: 'PROFESIONAL', label: 'Profesional' },
+    { codigo: 'ESPECIALIZACIÓN', label: 'Especialización' },
+    { codigo: 'MAESTRÍA', label: 'Maestría' },
+    { codigo: 'DOCTORADO', label: 'Doctorado' },
+    { codigo: 'CURSO / DIPLOMADO', label: 'Curso / Diplomado' },
+    { codigo: 'CERTIFICACIÓN', label: 'Certificación' },
+    { codigo: 'OTRO', label: 'Otro' },
+  ];
+  // RF-029: catálogo DOTACION_TALLA (sexo + tipo de prenda + talla, parametrizable en meta_valores) y
+  // listas derivadas por prenda según el género. Administrable sin tocar la lógica del formulario.
+  dotacionTallasRaw: { codigo: string; sexo: string; tipoPrenda: string; talla: string; orden: number }[] = [];
+  tallasCamisa: string[] = [];
+  tallasPantalon: string[] = [];
+  tallasChaqueta: string[] = [];
   tallasCalzado: string[] = [];
   comodidades: string[] = [];
   opcionesPromocion: string[] = [];
@@ -271,6 +322,14 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   searchMunExp = new FormControl('');
   searchDeptoNac = new FormControl('');
   searchMunNac = new FormControl('');
+  // RF-032/035: cascadas nuevas (residencia anterior y contacto de emergencia).
+  searchDeptoResAnt = new FormControl('');
+  searchMunResAnt = new FormControl('');
+  searchDeptoEmer = new FormControl('');
+  searchMunEmer = new FormControl('');
+  // RF-036/044: cascada territorial de la empresa anterior (experiencia laboral #1).
+  searchDeptoEmp = new FormControl('');
+  searchMunEmp = new FormControl('');
 
   // Computed / Dynamic Lists (+ Filtered versions)
   ciudadesResidencia: string[] = [];
@@ -285,11 +344,47 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   filteredDeptoNac: any[] = [];
   filteredMunNac: string[] = [];
 
+  ciudadesResidenciaAnterior: string[] = [];
+  filteredDeptoResAnt: any[] = [];
+  filteredMunResAnt: string[] = [];
+
+  ciudadesEmergencia: string[] = [];
+  filteredDeptoEmer: any[] = [];
+  filteredMunEmer: string[] = [];
+
+  ciudadesEmpresa: string[] = [];
+  filteredDeptoEmp: any[] = [];
+  filteredMunEmp: string[] = [];
+
+  // RF-036 (familia): cascadas territoriales de TODAS las direcciones del paso Familia
+  // (cónyuge, padre, madre y las 4 referencias). Se manejan por diccionario para no
+  // declarar 21 propiedades sueltas; el patrón (depto→municipio, texto de colombia.json)
+  // es el mismo que residencia/empresa. Claves = sufijo del control (departamento<Key>).
+  readonly FAM_DIRECCIONES = ['Conyuge', 'Padre', 'Madre', 'RefPersonal1', 'RefPersonal2', 'RefFamiliar1', 'RefFamiliar2'] as const;
+  busqFam: Record<string, FormControl> = {};      // '<Key>Dep' / '<Key>Mun' (buscadores del selectField)
+  ciudadesFam: Record<string, string[]> = {};     // municipios del depto elegido, por dirección
+  filteredDeptoFam: Record<string, any[]> = {};
+  filteredMunFam: Record<string, string[]> = {};
+
   // Options
   opcionBinaria = OPCION_BINARIA;
   parentStatusOptions = PARENT_STATUS_OPTIONS;
   motivoRetiroOptions = MOTIVO_RETIRO_OPTIONS;
-  oficinas = OFICINAS;
+
+  // Oficinas que Selección ofrece (pedido #3). Si el registro ya trae una que no se ofrece
+  // (prefill o borrador viejo con ANDES), se conserva como opción para no perder el dato.
+  private readonly oficinasSeleccion = inject(OficinasSeleccionService);
+  private readonly opcionesOficina = new OpcionesOficina();
+  get oficinas(): string[] {
+    return this.opcionesOficina.para(this.formHojaDeVida2?.get('oficina')?.value);
+  }
+
+  private cargarOficinas(): void {
+    this.oficinasSeleccion.nombres().pipe(takeUntil(this.destroy$)).subscribe((lista) => {
+      this.opcionesOficina.fijarBase(lista);
+      this.cdr.markForCheck();
+    });
+  }
 
   dominiosCorreo = [
     'GMAIL.COM', 'HOTMAIL.COM', 'YAHOO.COM', 'ICLOUD.COM', 'OUTLOOK.COM',
@@ -299,6 +394,14 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     'UNAL.EDU.CO', 'UNICAUCA.EDU.CO', 'UNIMILITAR.EDU.CO', 'HOTMAIL.COM.CO',
     'HOTMAIL.COM.AR', 'LASVILLAS.EMAIL', 'YAHOO.ES'
   ].sort(); // Sorted alphabetically for better UX
+
+  /**
+   * ADVERTENCIA (no validación): el Usuario parece traer un dominio pegado
+   * ("ivvangmail.com", "ivvan@gmail.com"). Solo pinta el campo en amarillo y
+   * muestra un aviso; el control sigue válido y el formulario se puede guardar.
+   * Se recalcula en la misma suscripción que arma el correo completo.
+   */
+  avisoDominioEnUsuario = false;
 
   // Search Controls for Selects
   searchDominio = new FormControl('');
@@ -319,10 +422,15 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     'DOMINANCIA_MANUAL': { prop: 'listamanos', map: (d: any) => ({ mano: d.codigo, descripcion: d.descripcion }) },
     // Improve Parentesco to show description if available, else name, else code
     'PARENTESCOS_FAMILIARES': { prop: 'listaParentescosFamiliares', map: (d: any) => ({ codigo: d.codigo, descripcion: d.descripcion || d.nombre || d.codigo }) },
+    // RF-046: tipos de documento del dependiente (RC/TI/CC/CE).
+    'TIPOS_DOC_DEPENDIENTE': { prop: 'tiposDocDependiente', map: (d: any) => ({ codigo: d.codigo, descripcion: d.descripcion || d.nombre || d.codigo }) },
     'OCUPACIONES': { prop: 'Ocupacion', map: (d: any) => d.codigo },
     'CATALOGO_NIVELES_ESCOLARIDAD': { prop: 'listaEscolaridad', map: (d: any) => d.codigo },
-    'TALLA_ROPA': { prop: 'tallas', map: (d: any) => d.talla }, // Uses 'talla'
-    'TALLAS_CALZADO': { prop: 'tallasCalzado', map: (d: any) => d.talla }, // Uses 'talla'
+    // RF-029: se conserva el `sexo` del valor del catálogo (hoy vacío = unisex) para poder filtrar
+    // las tallas según el género seleccionado sin hardcodear rangos (catálogo productivo pendiente).
+    // RF-029: catálogo único parametrizado por sexo + tipo de prenda. `codigo` = sexo|prenda|talla
+    // para que el dedup de loadCatalogs NO colapse tallas iguales de prendas/sexos distintos.
+    'DOTACION_TALLA': { prop: 'dotacionTallasRaw', map: (d: any) => ({ codigo: `${d.sexo ?? ''}|${d.tipo_prenda ?? ''}|${d.talla ?? ''}`, sexo: String(d.sexo ?? '').toUpperCase().trim(), tipoPrenda: String(d.tipo_prenda ?? '').toUpperCase().trim(), talla: String(d.talla ?? ''), orden: Number(d.orden ?? 0) }) },
     'CATALOGO_SERVICIOS': { prop: 'comodidades', map: (d: any) => d.codigo },
     'CATALOGO_MARKETING': { prop: 'opcionesPromocion', map: (d: any) => d.codigo },
     'CATALOGO_CON_QUIEN_VIVE': { prop: 'listaPosiblesRespuestasConquienVive', map: (d: any) => d.codigo },
@@ -418,6 +526,16 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   ) {
     this.isBrowser = isPlatformBrowser(this.platformId);
 
+    // RF-036 (familia): crea los buscadores y listas de cada cascada territorial de
+    // familia antes de construir el formulario (la plantilla los enlaza por diccionario).
+    for (const k of this.FAM_DIRECCIONES) {
+      this.busqFam[k + 'Dep'] = new FormControl('');
+      this.busqFam[k + 'Mun'] = new FormControl('');
+      this.ciudadesFam[k] = [];
+      this.filteredDeptoFam[k] = [];
+      this.filteredMunFam[k] = [];
+    }
+
     // 1. Init Search Form (Pre-check)
     // La fecha de expedición NO se pide acá: vive en el paso "Identificación"
     // del formulario y desde allí dispara la precarga (segundo factor del
@@ -441,6 +559,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   ngOnInit(): void {
     this.openPoliciesDialog();
     this.loadCatalogs();
+    this.cargarOficinas();
     this.cargarDatosJSON(); // Colombia
     this.initObservables();
     this.initSearchFilters();
@@ -451,16 +570,10 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     this.revalidarNumeroAlCambiarTipo(this.formHojaDeVida2, 'tipoDoc', 'numeroCedula');
     this.initAutoSave();
 
-    // Query Params
-    this.route.queryParamMap.pipe(takeUntil(this.destroy$)).subscribe(params => {
-      const ofi = (params.get('oficina') || '').toUpperCase().trim();
-      // Deshabilitar el control ya bloquea el campo en pantalla; no hace falta
-      // una bandera aparte (el template no la usaba).
-      if (ofi && this.oficinas.includes(ofi)) {
-        this.formHojaDeVida2.get('oficina')?.setValue(ofi);
-        this.formHojaDeVida2.get('oficina')?.disable();
-      }
-    });
+    // Oficina desacoplada del enlace público: hay UN solo link general por empresa
+    // (?empresa=apoyo-laboral) para todas las sedes. El candidato elige su oficina en
+    // el formulario (control 'oficina', required). Un ?oficina= de un enlace antiguo se
+    // ignora a propósito: no precarga, no bloquea el campo y no rompe la página.
   }
 
   ngAfterViewInit(): void {
@@ -601,17 +714,32 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       tallaCamisa: ['', req],
       tallaCalzado: ['', req],
 
-      lugarAnteriorResidencia: ['', req],
-      razonCambioResidencia: ['', req],
+      // Legacy: el control se conserva por compatibilidad pero ya no se captura ni es obligatorio
+      // (RF-030/032: reemplazado por la residencia anterior estructurada de abajo).
+      lugarAnteriorResidencia: [''],
+      razonCambioResidencia: [''],   // RF-031: obligatorio solo si hubo residencia anterior
       zonasConocidas: [''],
+      // RF-032: residencia anterior estructurada (condicional a tiempo != TODO LA VIDA; validators
+      // dinámicos vía toggle). Territorio texto (colombia.json), como la residencia actual.
+      departamentoResidenciaAnterior: [''],
+      municipioResidenciaAnterior: [{ value: '', disabled: true }],
+      direccionResidenciaAnterior: [''],
+      barrioResidenciaAnterior: [''],
 
-      // Familiar Emergencia
-      familiarEmergencia: ['', fullName],
+      // Familiar Emergencia (RF-033/034/035): nombre en componentes + ubicación territorial.
+      // `familiarEmergencia` (nombre completo) se conserva como DERIVADO por compatibilidad.
+      familiarEmergencia: [''],
+      emergenciaPrimerNombre: ['', name],
+      emergenciaSegundoNombre: ['', this.nameValidator(false)],
+      emergenciaPrimerApellido: ['', name],
+      emergenciaSegundoApellido: ['', this.nameValidator(false)],
       parentescoFamiliarEmergencia: ['', req],
       telefonoFamiliarEmergencia: ['', phone],
       ocupacionFamiliarEmergencia: [''],
+      departamentoEmergencia: ['', req],
+      municipioEmergencia: [{ value: '', disabled: true }, req],
+      barrioFamiliarEmergencia: ['', req],
       direccionFamiliarEmergencia: ['', [Validators.required]],
-      barrioFamiliarEmergencia: [''],
 
       // Education
       escolaridad: ['', req],
@@ -619,6 +747,11 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       nombreInstitucion: [''],
       anoFinalizacion: [''],
       tituloObtenido: [''],
+      // RF-017: educación superior; solo aplica (y es obligatoria) cuando el grado es 'OTROS'.
+      // El toggle en initObservables los habilita/valida o los vacía. Persisten en las
+      // columnas existentes estudios_extra (nivel) y titulo_obtenido (carrera).
+      nivelEducacionSuperior: [''],
+      carreraEstudio: [''],
       estudiaActualmente: ['', req],
 
       // Step 3: Family
@@ -641,60 +774,118 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
 
       // Padres. Igual que el cónyuge: dirección/teléfono/ocupación solo se
       // dibujan (y solo se exigen) cuando el estado es "VIVE".
-      nombrePadre: [{ value: '', disabled: false }, this.fullNameValidator(true)],
+      // RF-040: nombres en componentes (fuente primaria). El nombre completo legacy
+      // `nombrePadre`/`nombreMadre` se conserva como DERIVADO (sin validador propio,
+      // ya no se captura directo). Para padre/madre los componentes son OPCIONALES
+      // (paridad con el comportamiento previo: el nombre del progenitor no era obligatorio).
+      nombrePadre: [''],
+      padrePrimerNombre: ['', this.nameValidator(false)],
+      padreSegundoNombre: ['', this.nameValidator(false)],
+      padrePrimerApellido: ['', this.nameValidator(false)],
+      padreSegundoApellido: ['', this.nameValidator(false)],
       elPadreVive: ['', req],
       ocupacionPadre: [''],
       direccionPadre: [''],
       telefonoPadre: ['', this.phoneCOValidator()],
       barrioPadre: [''],
 
-      nombreMadre: [{ value: '', disabled: false }, this.fullNameValidator(true)],
+      nombreMadre: [''],
+      madrePrimerNombre: ['', this.nameValidator(false)],
+      madreSegundoNombre: ['', this.nameValidator(false)],
+      madrePrimerApellido: ['', this.nameValidator(false)],
+      madreSegundoApellido: ['', this.nameValidator(false)],
       madreVive: ['', req],
       ocupacionMadre: [''],
       direccionMadre: [''],
       telefonoMadre: ['', this.phoneCOValidator()],
       barrioMadre: [''],
 
-      // Referencias
-      nombreReferenciaPersonal1: ['', fullName],
+      // Referencias — RF-040: primer nombre y primer apellido obligatorios (paridad con el
+      // `fullName` previo, que ya exigía el nombre); segundo nombre/apellido opcionales.
+      // El `nombreReferencia*` legacy queda derivado, sin validador propio.
+      nombreReferenciaPersonal1: [''],
+      refPersonal1PrimerNombre: ['', name],
+      refPersonal1SegundoNombre: ['', this.nameValidator(false)],
+      refPersonal1PrimerApellido: ['', name],
+      refPersonal1SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferencia1: ['', phone],
       ocupacionReferencia1: [''],
-      direccionReferenciaPersonal1: ['', [Validators.required]],
+      direccionReferenciaPersonal1: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       tiempoConoceReferenciaPersonal1: [''],
+      // Parentesco también en las PERSONALES (p. ej. AMIGO(A)): la entrevista
+      // de Selección en TesoroApp lo precarga y quedaba siempre vacío.
+      parentescoReferenciaPersonal1: ['', req],
 
-      nombreReferenciaPersonal2: ['', fullName],
+      nombreReferenciaPersonal2: [''],
+      refPersonal2PrimerNombre: ['', name],
+      refPersonal2SegundoNombre: ['', this.nameValidator(false)],
+      refPersonal2PrimerApellido: ['', name],
+      refPersonal2SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferencia2: ['', phone],
       ocupacionReferencia2: [''],
-      direccionReferenciaPersonal2: ['', [Validators.required]],
+      direccionReferenciaPersonal2: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       tiempoConoceReferenciaPersonal2: [''],
+      parentescoReferenciaPersonal2: ['', req],
 
-      nombreReferenciaFamiliar1: ['', fullName],
+      nombreReferenciaFamiliar1: [''],
+      refFamiliar1PrimerNombre: ['', name],
+      refFamiliar1SegundoNombre: ['', this.nameValidator(false)],
+      refFamiliar1PrimerApellido: ['', name],
+      refFamiliar1SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferenciaFamiliar1: ['', phone],
       ocupacionReferenciaFamiliar1: [''],
-      direccionReferenciaFamiliar1: ['', [Validators.required]],
+      direccionReferenciaFamiliar1: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       parentescoReferenciaFamiliar1: ['', req],
       // barrioReferenciaFamiliar1 REMOVED
 
-      nombreReferenciaFamiliar2: ['', fullName],
+      nombreReferenciaFamiliar2: [''],
+      refFamiliar2PrimerNombre: ['', name],
+      refFamiliar2SegundoNombre: ['', this.nameValidator(false)],
+      refFamiliar2PrimerApellido: ['', name],
+      refFamiliar2SegundoApellido: ['', this.nameValidator(false)],
       telefonoReferenciaFamiliar2: ['', phone],
       ocupacionReferenciaFamiliar2: [''],
-      direccionReferenciaFamiliar2: ['', [Validators.required]],
+      direccionReferenciaFamiliar2: [''],   // opcional: ninguna dirección de referencia es obligatoria (2026-11-04)
       parentescoReferenciaFamiliar2: ['', req],
       // barrioReferenciaFamiliar2 REMOVED
 
+      // RF-036 (familia): territorio (departamento → municipio) de cada dirección del paso
+      // Familia. Texto de colombia.json, mismo mecanismo que residencia. Municipio arranca
+      // deshabilitado (lo habilita la cascada). Opcionales (paridad con las direcciones actuales).
+      departamentoConyuge: [''],       municipioConyuge: [{ value: '', disabled: true }],
+      departamentoPadre: [''],         municipioPadre: [{ value: '', disabled: true }],
+      departamentoMadre: [''],         municipioMadre: [{ value: '', disabled: true }],
+      departamentoRefPersonal1: [''],  municipioRefPersonal1: [{ value: '', disabled: true }],
+      departamentoRefPersonal2: [''],  municipioRefPersonal2: [{ value: '', disabled: true }],
+      departamentoRefFamiliar1: [''],  municipioRefFamiliar1: [{ value: '', disabled: true }],
+      departamentoRefFamiliar2: [''],  municipioRefFamiliar2: [{ value: '', disabled: true }],
+
       // Step 4: Experience & Housing
       experienciaLaboral: ['', req],
+      // --- DATOS DE LA EMPRESA (RF-043/044) ---
       nombreEmpresa1: [''],
-      telefonosEmpresa1: ['', this.telefonoEmpresaValidator()],
-      nombreJefe1: [''],
-      cargoEmpresa1: [''],
+      // RF-036/044: territorio estructurado de la empresa anterior (texto, colombia.json,
+      // mismo mecanismo que residencia). Municipio arranca deshabilitado (cascada por depto).
+      departamentoEmpresa1: [''],
+      municipioEmpresa1: [{ value: '', disabled: true }],
+      barrioEmpresa1: [''],
+      direccionEmpresa1: [''],
+      telefonosEmpresa1: ['', this.telefonoEmpresaValidator()],   // teléfono de la EMPRESA
+      // --- CARGO DEL CANDIDATO (RF-043) ---
+      cargoEmpresa1: [''],                                        // cargo desempeñado por el CANDIDATO
       areaExperiencia: [[]],
       fechaRetiro1: [''],
       tiempoExperiencia: [''], // Declarado: se ata en HTML (selectField) y se lee en buildPayload
       motivoRetiro1: [''],
       empresas_laborado: [''],
-      direccionEmpresa1: [''],
-      // barrioEmpresa1 MERGED into direccionEmpresa1 per request
+      // --- REFERENCIA / JEFE INMEDIATO (RF-043/044) ---
+      // Legacy `nombreJefe1` (nombre completo) se conserva como DERIVADO. Nombre del jefe en
+      // componentes; cargo y teléfono del jefe SEPARADOS de los de la empresa.
+      nombreJefe1: [''],
+      jefePrimerNombre1: ['', this.nameValidator(false)],
+      jefePrimerApellido1: ['', this.nameValidator(false)],
+      cargoJefe1: [''],                                           // cargo del JEFE (distinto de cargoEmpresa1)
+      telefonoJefe1: ['', this.phoneCOValidator()],               // teléfono del JEFE/referencia
 
       // Hijos
       numHijosDependientes: [0, [req, Validators.min(0), Validators.max(10)]],
@@ -714,11 +905,13 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
 
       // Evaluación (Opcional) — preguntas que llenaba el evaluador en TesoroApp
       // y que ahora puede llenar el candidato desde la web.
-      relacionFamiliar: [''],
-      desempenoLaboral: [''],
-      felicitaciones: [''],
-      situacionConflictiva: [''],
-      actividadesDiferentes: [''],
+      // RF-049: la evaluación ocupacional pasa de opcional a OBLIGATORIA. Son textos/'SI'|'NO'
+      // (ninguna es booleana ni numérica), así que `required` no confunde false/0 con vacío.
+      relacionFamiliar: ['', req],
+      desempenoLaboral: ['', req],
+      felicitaciones: ['', req],
+      situacionConflictiva: ['', req],
+      actividadesDiferentes: ['', req],
 
       // Step 5: Final
       // `deseaGenerar` se eliminó: no existe en el backend (ni como campo ni en
@@ -749,6 +942,10 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       // El teléfono de la empresa nunca tuvo formato y aceptaba cualquier cosa
       // ("ABC"). Ahora exige un número real, pero admite fijo además de celular.
       telefonosEmpresa1: this.telefonoEmpresaValidator(),
+      // Un retiro o una graduación no pueden estar en el futuro; sin esto el
+      // datepicker (sin [max]) aceptaba cualquier fecha.
+      fechaRetiro1: this.noFuturaValidator(),
+      anoFinalizacion: this.noFuturaValidator(),
     };
 
     const toggle = (ctrlName: string, required: boolean, validators: ValidatorFn[] = []) => {
@@ -777,6 +974,11 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
         const domain = f.get('correoDominio')?.value || '';
         const correoCtrl = f.get('correo');
 
+        // Advertencia no bloqueante: usa el catálogo completo de dominios (no
+        // solo el seleccionado), así "ivvanyahoo.com" también avisa aunque el
+        // dominio elegido sea GMAIL.COM. Nunca toca errores ni validez.
+        this.avisoDominioEnUsuario = detectarDominioEnUsuario(user, this.dominiosCorreo);
+
         // Check internal validity of parts (no @)
         const userValid = f.get('correoUsuario')?.valid;
         const domainValid = f.get('correoDominio')?.valid;
@@ -797,16 +999,44 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     // Escolaridad Logic
     f.get('escolaridad')?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(val => {
       const isSinEstudios = val === 'SIN ESTUDIOS';
-      toggle('nombreInstitucion', !isSinEstudios);
-      toggle('anoFinalizacion', !isSinEstudios);
-      toggle('tituloObtenido', !isSinEstudios);
+      const isOtros = val === 'OTROS';
+      // Bloque de colegio (Institución/Fecha/Título/Otros estudios): solo para grados 1..11.
+      // Con 'OTROS' se oculta para no capturar dos veces en las mismas columnas.
+      const mostrarColegio = !isSinEstudios && !isOtros;
+      toggle('nombreInstitucion', mostrarColegio);
+      toggle('anoFinalizacion', mostrarColegio);
+      toggle('tituloObtenido', mostrarColegio);
 
       const extras = f.get('estudiosExtrasSelect');
-      if (isSinEstudios) {
+      if (mostrarColegio) {
+        extras?.enable({ emitEvent: false });
+      } else {
         extras?.setValue([], { emitEvent: false });
         extras?.disable({ emitEvent: false });
-      } else {
-        extras?.enable({ emitEvent: false });
+      }
+
+      // RF-017: educación superior solo cuando el grado es 'Otros'. El toggle deja los
+      // campos obligatorios y habilitados si aplica, o los vacía (sin enviar residuales).
+      toggle('nivelEducacionSuperior', isOtros);
+      toggle('carreraEstudio', isOtros, [Validators.maxLength(120), Validators.minLength(3)]);
+    });
+
+    // RF-029: al cambiar el género se recalculan las tallas aplicables y se limpian las incompatibles.
+    f.get('genero')?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(() => this.recomputarTallas());
+
+    // RF-031: residencia anterior condicional. "TODO LA VIDA" (catálogo HACE_CUENTO_ZONA) => no hubo
+    // residencia anterior: se ocultan los campos, se quitan sus validators (no bloquean) y se vacían.
+    f.get('tiempoResidenciaZona')?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(val => {
+      const hayAnterior = !this.esTodaLaVida(val);
+      toggle('departamentoResidenciaAnterior', hayAnterior);
+      toggle('municipioResidenciaAnterior', hayAnterior);
+      toggle('direccionResidenciaAnterior', hayAnterior);
+      toggle('barrioResidenciaAnterior', hayAnterior);
+      toggle('razonCambioResidencia', hayAnterior);
+      if (!hayAnterior) {
+        this.searchDeptoResAnt.setValue('');
+        this.searchMunResAnt.setValue('');
+        this.ciudadesResidenciaAnterior = [];
       }
     });
 
@@ -837,8 +1067,8 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       const req = val === 'SI';
       toggle('nombreEmpresa1', req);
       toggle('telefonosEmpresa1', req);
-      // Relaxed Validator: Just required, no full name enforcement
-      toggle('nombreJefe1', req, [Validators.required]);
+      // RF-043: el jefe se captura ahora en componentes (jefePrimerNombre1/jefePrimerApellido1),
+      // opcionales; `nombreJefe1` legacy queda derivado y sin obligatoriedad propia.
       toggle('cargoEmpresa1', req);
       toggle('fechaRetiro1', req);
       toggle('tiempoExperiencia', req);
@@ -855,10 +1085,10 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     // Conyuge / Padres Validators Logic
     f.get('viveConyuge')?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(val => {
       const req = val === 'SI';
-      // Toggle plural fields (used in HTML)
-      toggle('nombresConyuge', req, [this.nameValidator()]);
-      toggle('apellidosConyuge', req, [this.nameValidator()]);
-
+      // Nombres/apellidos del cónyuge NO se tocan acá: dependen del estado civil
+      // (CA/UL), no de la convivencia. Cuando se toggleaban con "¿vive con el
+      // cónyuge? NO", el nombre recién escrito se borraba EN PANTALLA (el campo
+      // sigue visible) y un casado que no convive quedaba sin cónyuge registrado.
       toggle('documentoIdentidadConyuge', req);
       toggle('direccionConyuge', req, [Validators.required]);
       toggle('telefonoConyuge', req);
@@ -876,6 +1106,11 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       const conyugeCtrl = f.get('viveConyuge');
 
       if (requiresRef) {
+        // El NOMBRE del cónyuge se exige por el estado civil (hay cónyuge),
+        // conviva o no. Los datos de contacto (documento, dirección, teléfono)
+        // sí dependen de "¿vive con el cónyuge?" — ver el toggle de arriba.
+        toggle('nombresConyuge', true, [this.nameValidator()]);
+        toggle('apellidosConyuge', true, [this.nameValidator()]);
         if (!conyugeCtrl?.value) conyugeCtrl?.setValue('SI');
       } else {
         // No casado/unión libre → limpiar TODOS los campos de cónyuge.
@@ -899,10 +1134,12 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     // "SI" (VIVE) -> Campos obligatorios
     // "NO" (NO VIVE) -> Campos NO obligatorios? Or just Name?
     // "NO LO CONOCE" -> Nada obligatorio
+    // RF-039/040: padre y madre son INDEPENDIENTES; cada suscripción solo toca sus
+    // propios controles (nunca los del otro progenitor). El nombre vive en componentes.
     const updateParent = (prefix: 'Padre' | 'Madre', val: string) => {
       const isVive = val === 'VIVE';
       const isNoConoce = val === 'NO LO CONOCE';
-      const isNoVive = val === 'NO VIVE';
+      const base = prefix.toLowerCase(); // padre | madre
 
       // Address/Phone/Job -> Required ONLY if Alive (VIVE)
       toggle(`direccion${prefix}`, isVive, [Validators.required]);
@@ -913,36 +1150,38 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       if (isVive) this.restaurarRecordado(`barrio${prefix}`);
       else this.vaciarRecordando(`barrio${prefix}`);
 
-      // Name: 
-      // User said: "lo conoce? si o no, si si klos campos son obligatorios, y no no"
-      // Interpretation: 
-      // VIVE -> Required
-      // NO VIVE -> Not Required? Or maybe Name is kept but not invalid?
-      // NO LO CONOCE -> Not Required (and cleared)
-
-      // Let's assume Name is required if VIVE or NO VIVE (since they exist), 
-      // BUT user explicitly complained about logic.
-      // If "NO VIVE", usually we still want the name for record.
-      // But if user insists "no no", I'll make it optional if NO VIVE.
-      const nameRequired = isVive;
-
-      toggle(`nombre${prefix}`, nameRequired, [this.fullNameValidator(nameRequired)]);
-
+      // RF-040: nombre en componentes. Primer nombre y primer apellido requeridos solo si
+      // VIVE. "NO VIVE" NUNCA borra el nombre (bug histórico: se conserva el del fallecido).
+      // Solo "NO LO CONOCE" lo vacía (recordándolo, por si fue un clic errado) y bloquea.
+      const claves = [`${base}PrimerNombre`, `${base}SegundoNombre`, `${base}PrimerApellido`, `${base}SegundoApellido`];
+      f.get(`${base}PrimerNombre`)?.setValidators([this.nameValidator(isVive)]);
+      f.get(`${base}SegundoNombre`)?.setValidators([this.nameValidator(false)]);
+      f.get(`${base}PrimerApellido`)?.setValidators([this.nameValidator(isVive)]);
+      f.get(`${base}SegundoApellido`)?.setValidators([this.nameValidator(false)]);
       if (isNoConoce) {
-        f.get(`nombre${prefix}`)?.setValue('');
-        f.get(`nombre${prefix}`)?.disable({ emitEvent: false });
+        claves.forEach(k => { this.vaciarRecordando(k); f.get(k)?.disable({ emitEvent: false }); });
       } else {
-        f.get(`nombre${prefix}`)?.enable({ emitEvent: false });
+        claves.forEach(k => { f.get(k)?.enable({ emitEvent: false }); this.restaurarRecordado(k); });
       }
+      claves.forEach(k => f.get(k)?.updateValueAndValidity({ emitEvent: false }));
     };
 
     f.get('elPadreVive')?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(val => updateParent('Padre', val));
     f.get('madreVive')?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(val => updateParent('Madre', val));
 
     // Location Listeners
-    this.setupLocationListener('departamento', 'ciudad', 'ciudadesResidencia');
-    this.setupLocationListener('departamentoExpedicionCC', 'municipioExpedicionCC', 'ciudadesExpedicionCC');
-    this.setupLocationListener('departamentoNacimiento', 'municipioNacimiento', 'ciudadesNacimiento');
+    this.setupLocationListener('departamento', 'ciudad', 'ciudadesResidencia', this.searchMunRes);
+    this.setupLocationListener('departamentoExpedicionCC', 'municipioExpedicionCC', 'ciudadesExpedicionCC', this.searchMunExp);
+    this.setupLocationListener('departamentoNacimiento', 'municipioNacimiento', 'ciudadesNacimiento', this.searchMunNac);
+    // RF-032/035: cascadas territoriales nuevas (residencia anterior y contacto de emergencia).
+    this.setupLocationListener('departamentoResidenciaAnterior', 'municipioResidenciaAnterior', 'ciudadesResidenciaAnterior', this.searchMunResAnt);
+    this.setupLocationListener('departamentoEmergencia', 'municipioEmergencia', 'ciudadesEmergencia', this.searchMunEmer);
+    // RF-036/044: empresa anterior.
+    this.setupLocationListener('departamentoEmpresa1', 'municipioEmpresa1', 'ciudadesEmpresa', this.searchMunEmp);
+    // RF-036 (familia): cónyuge, padre, madre y las 4 referencias.
+    for (const k of this.FAM_DIRECCIONES) {
+      this.setupLocationListenerFam(`departamento${k}`, `municipio${k}`, k, this.busqFam[k + 'Mun']);
+    }
   }
 
   /**
@@ -972,7 +1211,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   /** Último valor de cada campo condicional antes de vaciarse. Ver `toggle()`. */
   private readonly valoresRecordados = new Map<string, any>();
 
-  private setupLocationListener(deptKey: string, cityKey: string, listProp: 'ciudadesResidencia' | 'ciudadesExpedicionCC' | 'ciudadesNacimiento') {
+  private setupLocationListener(deptKey: string, cityKey: string, listProp: string, searchMun?: FormControl) {
     this.formHojaDeVida2.get(deptKey)?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(dept => {
       // Comparación normalizada: colombia.json trae "Cundinamarca" y el backend
       // devuelve "CUNDINAMARCA". Con `===` la lista de municipios quedaba vacía
@@ -981,15 +1220,29 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       const dData = objetivo
         ? this.datos?.find((d: any) => this.normalizarTexto(d.departamento) === objetivo)
         : null;
-      this[listProp] = dData ? dData.ciudades : [];
+      (this as any)[listProp] = dData ? dData.ciudades : [];
       this.formHojaDeVida2.get(cityKey)?.enable();
+      // Al cambiar de departamento se limpia el municipio (RF-021/037: no dejar uno incompatible).
+      searchMun?.setValue('');
+      this.formHojaDeVida2.get(cityKey)?.setValue('');
+    });
+  }
 
-      // Sync Search & Filter
-      if (listProp === 'ciudadesResidencia') this.searchMunRes.setValue('');
-      if (listProp === 'ciudadesExpedicionCC') this.searchMunExp.setValue('');
-      if (listProp === 'ciudadesNacimiento') this.searchMunNac.setValue('');
-
-      if (!dept) this.formHojaDeVida2.get(cityKey)?.setValue('');
+  /**
+   * RF-036 (familia): como `setupLocationListener` pero volcando la lista de municipios
+   * en el diccionario `ciudadesFam[famKey]` (una dirección de familia por clave).
+   */
+  private setupLocationListenerFam(deptKey: string, cityKey: string, famKey: string, searchMun?: FormControl) {
+    this.formHojaDeVida2.get(deptKey)?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(dept => {
+      const objetivo = this.normalizarTexto(dept);
+      const dData = objetivo
+        ? this.datos?.find((d: any) => this.normalizarTexto(d.departamento) === objetivo)
+        : null;
+      this.ciudadesFam[famKey] = dData ? dData.ciudades : [];
+      this.formHojaDeVida2.get(cityKey)?.enable();
+      // Al cambiar de departamento se limpia el municipio (no dejar uno incompatible).
+      searchMun?.setValue('');
+      this.formHojaDeVida2.get(cityKey)?.setValue('');
     });
   }
 
@@ -1021,6 +1274,37 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       this.filteredMunNac = this.filterList(this.ciudadesNacimiento, val);
     });
 
+    // RF-032: Residencia anterior
+    this.searchDeptoResAnt.valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+      this.filteredDeptoResAnt = this.filterList(this.datos, val, 'departamento');
+    });
+    this.searchMunResAnt.valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+      this.filteredMunResAnt = this.filterList(this.ciudadesResidenciaAnterior, val);
+    });
+    // RF-035: Contacto de emergencia
+    this.searchDeptoEmer.valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+      this.filteredDeptoEmer = this.filterList(this.datos, val, 'departamento');
+    });
+    this.searchMunEmer.valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+      this.filteredMunEmer = this.filterList(this.ciudadesEmergencia, val);
+    });
+    // RF-036/044: empresa anterior
+    this.searchDeptoEmp.valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+      this.filteredDeptoEmp = this.filterList(this.datos, val, 'departamento');
+    });
+    this.searchMunEmp.valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+      this.filteredMunEmp = this.filterList(this.ciudadesEmpresa, val);
+    });
+    // RF-036 (familia): filtros de búsqueda de cada cascada territorial de familia.
+    for (const k of this.FAM_DIRECCIONES) {
+      this.busqFam[k + 'Dep'].valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+        this.filteredDeptoFam[k] = this.filterList(this.datos, val, 'departamento');
+      });
+      this.busqFam[k + 'Mun'].valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
+        this.filteredMunFam[k] = this.filterList(this.ciudadesFam[k], val);
+      });
+    }
+
     // Dominio
     this.searchDominio.valueChanges.pipe(startWith(''), takeUntil(this.destroy$)).subscribe(val => {
       this.filteredDominios = this.filterList(this.dominiosCorreo, val);
@@ -1051,11 +1335,21 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     while (arr.length > total) arr.removeAt(arr.length - 1);
     while (arr.length < total) {
       const g = this.fb.group({
-        nombreHijo: ['', [Validators.required]],
+        // RF-045: nombres estructurados del hijo (primer nombre y primer apellido obligatorios;
+        // el nombre completo se deriva en buildPayload). `nombreHijo` se conserva para compat.
+        hijoPrimerNombre: ['', [Validators.required, this.nameValidator()]],
+        hijoSegundoNombre: ['', this.nameValidator(false)],
+        hijoPrimerApellido: ['', [Validators.required, this.nameValidator()]],
+        hijoSegundoApellido: ['', this.nameValidator(false)],
+        nombreHijo: [''],
         sexoHijo: ['', Validators.required],
-        fechaNacimientoHijo: ['', [Validators.required]],
-        // Doc ID Required
-        docIdentidadHijo: ['', Validators.required],
+        // Un hijo no puede nacer en el futuro (el datepicker además acota con [max]).
+        fechaNacimientoHijo: ['', [Validators.required, this.noFuturaValidator()]],
+        // RF-046: tipo de documento del hijo (RC/TI/CC/CE) — catálogo TIPOS_DOC_DEPENDIENTE.
+        tipoDocHijo: ['', [Validators.required]],
+        // Registro civil / TI del hijo: solo dígitos, igual de estricto que el
+        // documento principal (antes aceptaba cualquier texto).
+        docIdentidadHijo: ['', [Validators.required, Validators.pattern(REGEX_NUMERIC), Validators.maxLength(11)]],
         ocupacionHijo: ['', [Validators.required]],
         // Curso conditional
         cursoHijo: ['']
@@ -1072,6 +1366,17 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
           curso?.setValue(''); // Reset value
         }
         curso?.updateValueAndValidity({ emitEvent: false });
+      });
+
+      // RF-047: al cambiar la fecha de nacimiento, si la ocupación elegida deja de ser
+      // compatible con la edad del hijo, se limpia SOLO esa ocupación (no otros datos) para
+      // obligar a re-elegir una válida entre las opciones filtradas.
+      g.get('fechaNacimientoHijo')?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe(() => {
+        const occ = g.get('ocupacionHijo')?.value;
+        if (occ && !this.ocupacionesParaHijo(g).some(o => o.codigo === occ)) {
+          g.get('ocupacionHijo')?.setValue('');
+        }
+        this.cdr.markForCheck();
       });
 
       arr.push(g);
@@ -1100,14 +1405,18 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     // donde el sistema puede matar la pestaña sin avisar) y 'pagehide' cubre
     // cerrar, recargar o navegar fuera. 'beforeunload' no dispara en iOS.
     const flush = () => this.guardarBorrador();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
     window.addEventListener('pagehide', flush);
     window.addEventListener('beforeunload', flush);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flush();
-    });
+    document.addEventListener('visibilitychange', onVisibility);
     this.destroy$.subscribe(() => {
       window.removeEventListener('pagehide', flush);
       window.removeEventListener('beforeunload', flush);
+      // Con la función anónima de antes este listener quedaba vivo tras salir
+      // de la página y seguía guardando borradores del componente destruido.
+      document.removeEventListener('visibilitychange', onVisibility);
     });
   }
 
@@ -1126,7 +1435,10 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       const limpio = this.sanitizeForStorage(this.formHojaDeVida2.getRawValue());
       localStorage.setItem(STORAGE_KEY, JSON.stringify(limpio));
       localStorage.setItem(CEDULA_KEY, String(cedula));
-      localStorage.setItem(STEP_KEY, String(this.stepperIndex ?? 0));
+      // 0-based (índice del stepper). `stepperIndex` es el contador VISIBLE
+      // (1-based): guardarlo tal cual hacía que el borrador restaurara a la
+      // persona un paso ADELANTE de donde iba.
+      localStorage.setItem(STEP_KEY, String(Math.max(0, (this.stepperIndex || 1) - 1)));
       localStorage.setItem(STAMP_KEY, String(Date.now()));
     } catch (e) {
       // QuotaExceeded u otro fallo de storage: no debe tumbar el formulario.
@@ -1191,6 +1503,49 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   // ----------------------------------------------------
   // 4. Catalogs
   // ----------------------------------------------------
+  /**
+   * RF-029: recalcula las tallas visibles según el género. `sexo` vacío en el catálogo = unisex
+   * (aplica a ambos); 'M'/'F' solo al género correspondiente. Sin género, listas vacías (selects
+   * deshabilitados). Al cambiar el género limpia SOLO las tallas ya incompatibles.
+   */
+  recomputarTallas(): void {
+    const g = String(this.formHojaDeVida2?.get('genero')?.value || '').toUpperCase().trim();
+    const porPrenda = (prenda: string): string[] => !g ? [] : this.dotacionTallasRaw
+      .filter(t => t.sexo === g && t.tipoPrenda === prenda)
+      .sort((a, b) => a.orden - b.orden)
+      .map(t => t.talla);
+    this.tallasCamisa = porPrenda('CAMISA');
+    this.tallasPantalon = porPrenda('PANTALON');
+    this.tallasChaqueta = porPrenda('CHAQUETA');
+    this.tallasCalzado = porPrenda('CALZADO');
+    const limpiar = (ctrl: string, lista: string[]) => {
+      const v = this.formHojaDeVida2?.get(ctrl)?.value;
+      if (v && !lista.includes(String(v))) this.formHojaDeVida2.get(ctrl)?.setValue('', { emitEvent: false });
+    };
+    limpiar('tallaCamisa', this.tallasCamisa);
+    limpiar('tallaPantalon', this.tallasPantalon);
+    limpiar('tallaChaqueta', this.tallasChaqueta);
+    limpiar('tallaCalzado', this.tallasCalzado);
+    this.cdr?.markForCheck();
+  }
+
+  /** RF-029: true cuando aún no hay género → los selects de talla se muestran vacíos con ayuda. */
+  get faltaGeneroParaTallas(): boolean {
+    return !String(this.formHojaDeVida2?.get('genero')?.value || '').trim();
+  }
+
+  /** RF-031: el valor real del catálogo es "TODO LA VIDA"; se compara normalizado y tolerante. */
+  esTodaLaVida(v: any): boolean {
+    const t = String(v ?? '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+    return /^TOD[AO]\s+LA\s+VIDA/.test(t);
+  }
+
+  /** RF-031: la sección "Residencia Anterior" se muestra salvo que el tiempo sea "TODO LA VIDA". */
+  get mostrarResidenciaAnterior(): boolean {
+    const v = this.formHojaDeVida2?.get('tiempoResidenciaZona')?.value;
+    return !!v && !this.esTodaLaVida(v);
+  }
+
   private loadCatalogs(): void {
     this.loadingCatalogos = true;
     this.parametrizacionS.bulkValores([...this.CATALOG_KEYS], true).subscribe({
@@ -1232,6 +1587,31 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
           // `optionsKey`/`valueKey`. Solo se deduplica y se ordena.
           (this as any)[config.prop] = unique;
         }
+        // RF-014/016: opciones legibles del GRADO ("Sin estudio" primero, luego 1..11,
+        // OTROS al final). El `value` se mantiene = código; solo cambia texto y orden.
+        const ordenG = FormsTestContratation.GRADO_ESCOLARIDAD_ORDEN;
+        const rankG = (c: string) => { const i = ordenG.indexOf(c); return i === -1 ? ordenG.length : i; };
+        this.listaEscolaridadOpts = [...this.listaEscolaridad]
+          .sort((a, b) => rankG(a) - rankG(b) || a.localeCompare(b))
+          .map(c => ({ codigo: c, label: FormsTestContratation.GRADO_ESCOLARIDAD_LABEL[c] ?? c }));
+        // RF-047: lista paralela de ocupación del hijo con edad_minima/edad_maxima (del MISMO
+        // catálogo OCUPACIONES, sin alterar `Ocupacion`). Lee el JSON crudo de cada valor.
+        const num = (x: any) => { const n = Number(x); return Number.isFinite(n) ? n : null; };
+        const ocuRaw: any[] = (results['OCUPACIONES'] ?? []).filter((i: any) => i.activo !== false);
+        const seenO = new Set<string>();
+        this.ocupacionesHijo = ocuRaw.map((i: any) => {
+          const d = i.datos || {};
+          return {
+            codigo: String(d.codigo ?? ''),
+            descripcion: String(d.descripcion ?? d.codigo ?? ''),
+            edadMin: num(d.edad_minima),
+            edadMax: num(d.edad_maxima),
+            orden: Number(d.orden ?? 0),
+          };
+        }).filter(o => o.codigo && !seenO.has(o.codigo) && seenO.add(o.codigo))
+          .sort((a, b) => (a.orden - b.orden) || FormsTestContratation.COLLATOR_ES.compare(a.descripcion, b.descripcion));
+
+        this.recomputarTallas();   // RF-029: derivar tallas visibles según el género ya cargado
         this.loadingCatalogos = false;
         this.avisarSiNoHayCatalogos();
         this.cdr.markForCheck();
@@ -1287,6 +1667,11 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     const g = (k: string) => raw[k];
     const upper = (v: any) => typeof v === 'string' ? v.toUpperCase().trim() : v;
     const addr = (k: string) => this.normalizeAddressCO(raw[k]); // Normalize Address
+    // RF-040/045: nombre completo derivado de los componentes (primer nombre, segundo nombre,
+    // primer apellido, segundo apellido). Se conserva como legacy para compatibilidad.
+    const nombreDe = (pn: string, sn: string, pa: string, sa: string, legacy?: string) =>
+      [g(pn), g(sn), g(pa), g(sa)].map((x: any) => (x || '').trim()).filter(Boolean).join(' ')
+      || (legacy ? (g(legacy) || '') : '');
 
     // Strict Mapping matching original
     const p: any = {
@@ -1316,20 +1701,37 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       lugarAnteriorResidencia: g('lugarAnteriorResidencia'),
       razonCambioResidencia: g('razonCambioResidencia'),
       zonasConocidas: g('zonasConocidas'),
+      // RF-032: residencia anterior estructurada (planos; el servicio los anida en `residencia`).
+      departamentoResidenciaAnterior: g('departamentoResidenciaAnterior'),
+      municipioResidenciaAnterior: g('municipioResidenciaAnterior'),
+      direccionResidenciaAnterior: g('direccionResidenciaAnterior'),
+      barrioResidenciaAnterior: g('barrioResidenciaAnterior'),
       fechaNacimiento: this.toYmd(g('fechaNacimiento')),
       estudiaActualmente: g('estudiaActualmente'),
-      familiarEmergencia: g('familiarEmergencia'),
+      // RF-033: componentes separados + nombre completo derivado (compat).
+      emergenciaPrimerNombre: g('emergenciaPrimerNombre'),
+      emergenciaSegundoNombre: g('emergenciaSegundoNombre'),
+      emergenciaPrimerApellido: g('emergenciaPrimerApellido'),
+      emergenciaSegundoApellido: g('emergenciaSegundoApellido'),
+      familiarEmergencia: [g('emergenciaPrimerNombre'), g('emergenciaSegundoNombre'), g('emergenciaPrimerApellido'), g('emergenciaSegundoApellido')].filter((x: any) => x).join(' ').trim() || g('familiarEmergencia'),
       parentescoFamiliarEmergencia: g('parentescoFamiliarEmergencia'),
       direccionFamiliarEmergencia: addr('direccionFamiliarEmergencia'),
       barrioFamiliarEmergencia: g('barrioFamiliarEmergencia'),
       telefonoFamiliarEmergencia: g('telefonoFamiliarEmergencia'),
       ocupacionFamiliarEmergencia: g('ocupacionFamiliarEmergencia'),
+      // RF-035: ubicación territorial del contacto.
+      departamentoEmergencia: g('departamentoEmergencia'),
+      municipioEmergencia: g('municipioEmergencia'),
       oficina: g('oficina'),
       escolaridad: g('escolaridad'),
-      estudiosExtra: (g('estudiosExtrasSelect') || []).join(','),
-      nombreInstitucion: g('nombreInstitucion'),
-      anoFinalizacion: this.toYmd(g('anoFinalizacion')),
-      tituloObtenido: g('tituloObtenido'),
+      // RF-017: con 'OTROS', la educación superior reutiliza estudios_extra (nivel) y
+      // titulo_obtenido (carrera); el bloque de colegio no aplica y no se envía.
+      estudiosExtra: g('escolaridad') === 'OTROS'
+        ? (g('nivelEducacionSuperior') || '')
+        : (g('estudiosExtrasSelect') || []).join(','),
+      nombreInstitucion: g('escolaridad') === 'OTROS' ? '' : g('nombreInstitucion'),
+      anoFinalizacion: g('escolaridad') === 'OTROS' ? '' : this.toYmd(g('anoFinalizacion')),
+      tituloObtenido: g('escolaridad') === 'OTROS' ? (g('carreraEstudio') || '') : g('tituloObtenido'),
       chaqueta: g('tallaChaqueta'),
       pantalon: g('tallaPantalon'),
       camisa: g('tallaCamisa'),
@@ -1339,47 +1741,91 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       numDocIdentidadConyugue: g('documentoIdentidadConyuge'),
       viveConElConyugue: g('viveConyuge'),
       direccionConyugue: addr('direccionConyuge'),
+      departamentoConyuge: g('departamentoConyuge'), municipioConyuge: g('municipioConyuge'),
       // El control se llama `telefonoConyuge` (sin la "u"): leerlo con el nombre
       // del payload devolvía undefined y el teléfono del cónyuge nunca viajaba.
       telefonoConyugue: g('telefonoConyuge'),
       barrioMunicipioConyugue: g('barrioMunicipioConyugue'),
       ocupacion_conyugue: g('ocupacionConyuge'),
-      nombrePadre: g('nombrePadre'),
+      // RF-040: nombre del padre derivado + componentes.
+      nombrePadre: nombreDe('padrePrimerNombre', 'padreSegundoNombre', 'padrePrimerApellido', 'padreSegundoApellido', 'nombrePadre'),
+      padrePrimerNombre: g('padrePrimerNombre'),
+      padreSegundoNombre: g('padreSegundoNombre'),
+      padrePrimerApellido: g('padrePrimerApellido'),
+      padreSegundoApellido: g('padreSegundoApellido'),
       vivePadre: g('elPadreVive'),
       ocupacionPadre: g('ocupacionPadre'),
       direccionPadre: addr('direccionPadre'),
+      departamentoPadre: g('departamentoPadre'), municipioPadre: g('municipioPadre'),
       telefonoPadre: g('telefonoPadre'),
       barrioPadre: g('barrioPadre'),
-      nombreMadre: g('nombreMadre'),
+      // RF-040: nombre de la madre derivado + componentes.
+      nombreMadre: nombreDe('madrePrimerNombre', 'madreSegundoNombre', 'madrePrimerApellido', 'madreSegundoApellido', 'nombreMadre'),
+      madrePrimerNombre: g('madrePrimerNombre'),
+      madreSegundoNombre: g('madreSegundoNombre'),
+      madrePrimerApellido: g('madrePrimerApellido'),
+      madreSegundoApellido: g('madreSegundoApellido'),
       viveMadre: g('madreVive'),
       ocupacionMadre: g('ocupacionMadre'),
       direccionMadre: addr('direccionMadre'),
+      departamentoMadre: g('departamentoMadre'), municipioMadre: g('municipioMadre'),
       telefonoMadre: g('telefonoMadre'),
       barrioMadre: g('barrioMadre'),
-      nombreReferenciaPersonal1: g('nombreReferenciaPersonal1'),
+      // RF-040: referencias con nombre derivado + componentes.
+      nombreReferenciaPersonal1: nombreDe('refPersonal1PrimerNombre', 'refPersonal1SegundoNombre', 'refPersonal1PrimerApellido', 'refPersonal1SegundoApellido', 'nombreReferenciaPersonal1'),
+      refPersonal1PrimerNombre: g('refPersonal1PrimerNombre'),
+      refPersonal1SegundoNombre: g('refPersonal1SegundoNombre'),
+      refPersonal1PrimerApellido: g('refPersonal1PrimerApellido'),
+      refPersonal1SegundoApellido: g('refPersonal1SegundoApellido'),
       telefonoReferenciaPersonal1: g('telefonoReferencia1'),
       ocupacionReferenciaPersonal1: g('ocupacionReferencia1'),
       tiempoConoceReferenciaPersonal1: g('tiempoConoceReferenciaPersonal1'),
       direccionReferenciaPersonal1: addr('direccionReferenciaPersonal1'),
-      nombreReferenciaPersonal2: g('nombreReferenciaPersonal2'),
+      departamentoRefPersonal1: g('departamentoRefPersonal1'), municipioRefPersonal1: g('municipioRefPersonal1'),
+      parentescoReferenciaPersonal1: g('parentescoReferenciaPersonal1'),
+      nombreReferenciaPersonal2: nombreDe('refPersonal2PrimerNombre', 'refPersonal2SegundoNombre', 'refPersonal2PrimerApellido', 'refPersonal2SegundoApellido', 'nombreReferenciaPersonal2'),
+      refPersonal2PrimerNombre: g('refPersonal2PrimerNombre'),
+      refPersonal2SegundoNombre: g('refPersonal2SegundoNombre'),
+      refPersonal2PrimerApellido: g('refPersonal2PrimerApellido'),
+      refPersonal2SegundoApellido: g('refPersonal2SegundoApellido'),
       telefonoReferenciaPersonal2: g('telefonoReferencia2'),
       ocupacionReferenciaPersonal2: g('ocupacionReferencia2'),
       tiempoConoceReferenciaPersonal2: g('tiempoConoceReferenciaPersonal2'),
       direccionReferenciaPersonal2: addr('direccionReferenciaPersonal2'),
-      nombreReferenciaFamiliar1: g('nombreReferenciaFamiliar1'),
+      departamentoRefPersonal2: g('departamentoRefPersonal2'), municipioRefPersonal2: g('municipioRefPersonal2'),
+      parentescoReferenciaPersonal2: g('parentescoReferenciaPersonal2'),
+      nombreReferenciaFamiliar1: nombreDe('refFamiliar1PrimerNombre', 'refFamiliar1SegundoNombre', 'refFamiliar1PrimerApellido', 'refFamiliar1SegundoApellido', 'nombreReferenciaFamiliar1'),
+      refFamiliar1PrimerNombre: g('refFamiliar1PrimerNombre'),
+      refFamiliar1SegundoNombre: g('refFamiliar1SegundoNombre'),
+      refFamiliar1PrimerApellido: g('refFamiliar1PrimerApellido'),
+      refFamiliar1SegundoApellido: g('refFamiliar1SegundoApellido'),
       telefonoReferenciaFamiliar1: g('telefonoReferenciaFamiliar1'),
       ocupacionReferenciaFamiliar1: g('ocupacionReferenciaFamiliar1'),
       parentescoReferenciaFamiliar1: g('parentescoReferenciaFamiliar1'),
       direccionReferenciaFamiliar1: addr('direccionReferenciaFamiliar1'),
-      nombreReferenciaFamiliar2: g('nombreReferenciaFamiliar2'),
+      departamentoRefFamiliar1: g('departamentoRefFamiliar1'), municipioRefFamiliar1: g('municipioRefFamiliar1'),
+      nombreReferenciaFamiliar2: nombreDe('refFamiliar2PrimerNombre', 'refFamiliar2SegundoNombre', 'refFamiliar2PrimerApellido', 'refFamiliar2SegundoApellido', 'nombreReferenciaFamiliar2'),
+      refFamiliar2PrimerNombre: g('refFamiliar2PrimerNombre'),
+      refFamiliar2SegundoNombre: g('refFamiliar2SegundoNombre'),
+      refFamiliar2PrimerApellido: g('refFamiliar2PrimerApellido'),
+      refFamiliar2SegundoApellido: g('refFamiliar2SegundoApellido'),
       telefonoReferenciaFamiliar2: g('telefonoReferenciaFamiliar2'),
       ocupacionReferenciaFamiliar2: g('ocupacionReferenciaFamiliar2'),
       parentescoReferenciaFamiliar2: g('parentescoReferenciaFamiliar2'),
       direccionReferenciaFamiliar2: addr('direccionReferenciaFamiliar2'),
+      departamentoRefFamiliar2: g('departamentoRefFamiliar2'), municipioRefFamiliar2: g('municipioRefFamiliar2'),
+      // RF-036/043/044: empresa (territorio + teléfono empresa) y jefe (nombre/cargo/teléfono separados).
       nombreExpeLaboral1Empresa: g('nombreEmpresa1'),
+      departamentoEmpresa1: g('departamentoEmpresa1'),
+      municipioEmpresa1: g('municipioEmpresa1'),
+      barrioEmpresa1: g('barrioEmpresa1'),
       direccionEmpresa1: addr('direccionEmpresa1'),
       telefonosEmpresa1: g('telefonosEmpresa1'),
-      nombreJefeEmpresa1: g('nombreJefe1'),
+      nombreJefeEmpresa1: nombreDe('jefePrimerNombre1', '', 'jefePrimerApellido1', '', 'nombreJefe1'),
+      jefePrimerNombre1: g('jefePrimerNombre1'),
+      jefePrimerApellido1: g('jefePrimerApellido1'),
+      cargoJefe1: g('cargoJefe1'),
+      telefonoJefe1: g('telefonoJefe1'),
       fechaRetiroEmpresa1: this.toYmd(g('fechaRetiro1')),
       motivoRetiroEmpresa1: g('motivoRetiro1'),
       cargoEmpresa1: g('cargoEmpresa1'),
@@ -1408,12 +1854,18 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       actividades_diarias: g('actividadesDiferentes'),
     };
 
-    // Hijos Array
+    // Hijos Array — RF-045: el nombre completo legacy se deriva de las partes
+    // estructuradas para conservar compatibilidad con `nombre`.
     const hijosArr = g('hijos') || [];
-    p.hijos = hijosArr.map((h: any) => ({
-      ...h,
-      fechaNacimientoHijo: this.toYmd(h.fechaNacimientoHijo)
-    }));
+    p.hijos = hijosArr.map((h: any) => {
+      const nombreCompleto = [h.hijoPrimerNombre, h.hijoSegundoNombre, h.hijoPrimerApellido, h.hijoSegundoApellido]
+        .map((s: any) => (s || '').trim()).filter(Boolean).join(' ');
+      return {
+        ...h,
+        nombreHijo: (h.nombreHijo || '').trim() || nombreCompleto,
+        fechaNacimientoHijo: this.toYmd(h.fechaNacimientoHijo)
+      };
+    });
 
     // Convert to Uppercase Recursively
     return this.convertValuesToUpperCase(p);
@@ -1477,6 +1929,10 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
 
     this.uploadedFiles[campo] = { file, fileName: file.name };
     this.formHojaDeVida2.patchValue({ [campo]: file.name });
+    // Vaciar el input también en éxito: el navegador no dispara `change` si se
+    // vuelve a elegir el MISMO archivo (típico al re-exportar el PDF corregido
+    // con el mismo nombre) y el botón parecía muerto.
+    if (input) input.value = '';
     this.cdr.markForCheck();
   }
 
@@ -1495,19 +1951,89 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     if (f) {
       const url = f instanceof File ? URL.createObjectURL(f) : f;
       window.open(url as string, '_blank');
+      // Liberar el blob cuando la pestaña nueva ya lo cargó: cada vista previa
+      // dejaba un object URL vivo (y su PDF en memoria) hasta cerrar la página.
+      if (f instanceof File) setTimeout(() => URL.revokeObjectURL(url as string), 60_000);
     } else {
       Swal.fire('Error', 'No hay archivo', 'error');
     }
   }
 
   subirTodosLosArchivos(): Promise<boolean> {
-    const pend = Object.keys(this.uploadedFiles).filter(k => this.typeMap[k] && this.uploadedFiles[k]?.file instanceof File);
+    // RF-050: no re-sube lo ya subido en esta sesión (dedup de doble finalización).
+    const pend = Object.keys(this.uploadedFiles).filter(k =>
+      this.typeMap[k] && this.uploadedFiles[k]?.file instanceof File && !this.archivosSubidos.has(k));
     if (!pend.length) return Promise.resolve(true);
 
     const promises = pend.map(k => {
       const d = this.uploadedFiles[k];
       if (!d) return Promise.resolve(true);
-      return firstValueFrom(this.gestionDocumentosService.guardarDocumento(d.fileName, this.numeroCedula, this.typeMap[k], d.file as File));
+      // ADR-010: número limpio + tipo de la persona (el servicio quita la x vieja).
+      return firstValueFrom(this.gestionDocumentosService.guardarDocumento(d.fileName, this.numeroCedula, this.typeMap[k], d.file as File,
+        undefined, this.formHojaDeVida2?.get('tipoDoc')?.value))
+        .then(() => { this.archivosSubidos.add(k); return true; });
+    });
+    return Promise.all(promises).then(() => true).catch(() => false);
+  }
+
+  /**
+   * RF-048: adjunta el soporte documental de un hijo (PDF o imagen). OPCIONAL en el preregistro:
+   * se guarda en memoria y se sube al FINALIZAR; nunca bloquea Siguiente ni Finalizar.
+   */
+  async subirSoporteHijo(event: any, i: number): Promise<void> {
+    const input = event?.target as HTMLInputElement | undefined;
+    const file: File | undefined = input?.files?.[0];
+    if (!file) return;
+    const rechazar = (titulo: string, texto: string) => {
+      if (input) input.value = '';
+      Swal.fire({ icon: 'error', title: titulo, text: texto, confirmButtonColor: '#111827' });
+    };
+    if (file.name.length > 100) return rechazar('Nombre muy largo', 'El nombre del archivo no puede pasar de 100 caracteres.');
+    if (!EXT_SOPORTE_HIJO.test(file.name)) return rechazar('Formato no permitido', 'El soporte debe ser PDF, JPG o PNG.');
+    if (file.type && !MIME_SOPORTE_HIJO.has(file.type.toLowerCase())) return rechazar('Formato no permitido', `Se recibió un archivo de tipo "${file.type}". Adjunte PDF, JPG o PNG.`);
+    if (!file.size) return rechazar('Archivo vacío', 'El archivo está vacío (0 KB).');
+    if (file.size > MAX_ARCHIVO_MB * 1024 * 1024) {
+      const mb = (file.size / (1024 * 1024)).toFixed(1);
+      return rechazar('Archivo muy pesado', `Su archivo pesa ${mb} MB y el máximo son ${MAX_ARCHIVO_MB} MB.`);
+    }
+    this.soportesHijo[i] = { file, fileName: file.name };
+    this.soportesHijoSubidos.delete(i); // archivo nuevo → se subirá al finalizar
+    if (input) input.value = '';
+    this.cdr.markForCheck();
+  }
+
+  /** RF-048: estado visible del soporte de un hijo (recién adjuntado o recuperado del prefill). */
+  soporteHijoEstado(i: number): { cargado: boolean; nombre: string } {
+    const local = this.soportesHijo[i];
+    if (local) return { cargado: true, nombre: local.fileName };
+    return this.soporteHijoPrefill[i] ?? { cargado: false, nombre: '' };
+  }
+
+  verSoporteHijo(i: number): void {
+    const f = this.soportesHijo[i]?.file;
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  /**
+   * RF-048: sube los soportes de hijos adjuntados en esta sesión, cada uno con owner_id = su
+   * número de documento y typeName = SOPORTE_HIJO. Se llama al FINALIZAR. Idempotente por sesión.
+   */
+  subirSoportesHijos(): Promise<boolean> {
+    const arr = this.formHojaDeVida2.get('hijos') as FormArray;
+    const idx = Object.keys(this.soportesHijo).map(Number)
+      .filter(i => this.soportesHijo[i]?.file instanceof File && !this.soportesHijoSubidos.has(i));
+    if (!idx.length) return Promise.resolve(true);
+    const promises = idx.map(i => {
+      const d = this.soportesHijo[i]!;
+      const doc = String(arr?.at(i)?.get('docIdentidadHijo')?.value || '').trim();
+      if (!doc) return Promise.resolve(true); // sin documento del hijo no hay owner estable
+      // ADR-010: el titular es el HIJO (su tipo y su número), no el padre.
+      return firstValueFrom(this.gestionDocumentosService.guardarDocumentoPorTipo(d.fileName, doc, 'SOPORTE_HIJO', d.file,
+        arr?.at(i)?.get('tipoDocHijo')?.value))
+        .then(() => { this.soportesHijoSubidos.add(i); return true; });
     });
     return Promise.all(promises).then(() => true).catch(() => false);
   }
@@ -1564,44 +2090,15 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     return c as FormGroup;
   }
 
-  // ----------------------------------------------------
-  // Multi-credencial por cédula: una cédula puede acumular X correos de acceso,
-  // cada uno como UsuarioCredencial propia. El correo del formulario NO pisa el
-  // correo ya existente en BD: se ANEXA vía el endpoint público
-  // /gestion_admin/auth/agregar-credenciales/ (no requiere sesión).
-  // ----------------------------------------------------
-  /**
-   * Anexa UN correo como credencial de acceso de la cédula. La contraseña es la
-   * cédula (misma convención del correo principal del formulario). No lanza:
-   * devuelve el resultado para que el llamador decida el mensaje al usuario.
-   *
-   * @returns ok=true si quedó agregado (o ya existía como credencial de la misma
-   *          cédula); ok=false con `rechazo` si el backend lo rechazó/ falló.
-   */
-  private async agregarCorreoComoCredencial(
-    apiUrl: string,
-    cedula: string,
-    correo: string,
-    password: string,
-    etiqueta: string = 'PERSONAL',
-  ): Promise<{ ok: boolean; rechazo?: string }> {
-    const correoNorm = String(correo || '').trim().toLowerCase();
-    if (!correoNorm || !password) return { ok: false, rechazo: 'Datos incompletos.' };
-    try {
-      const res: any = await firstValueFrom(this.http.post(
-        `${apiUrl}/gestion_admin/auth/agregar-credenciales/`,
-        { numero_de_documento: cedula, credenciales: [{ correo: correoNorm, password, etiqueta }] }
-      ));
-      const agregadas = Array.isArray(res?.agregadas) ? res.agregadas : [];
-      const rechazadas = Array.isArray(res?.rechazadas) ? res.rechazadas : [];
-      if (agregadas.length > 0) return { ok: true };
-      if (rechazadas.length > 0) return { ok: false, rechazo: String(rechazadas[0]?.motivo || '') };
-      return { ok: false };
-    } catch (e: any) {
-      console.warn('[credencial] no se pudo anexar:', e?.status, e?.error);
-      return { ok: false, rechazo: 'No se pudo conectar con el servidor.' };
-    }
-  }
+  // NOTA (2026-08-19): acá vivía la versión Django del subsistema
+  // "multi-credencial por cédula" (updateExistingUserByDoc /
+  // agregarCredencialPersonal / showEmailOwner / comprobarDuenoCorreo), que
+  // analizaba los cuerpos de error DRF y llamaba endpoints que no existen en
+  // Java. El multi-correo real vive ahora en ms-auth-admin (V42,
+  // /gestion_admin/auth/agregar-credenciales/) y se usa desde
+  // `manejarCuentaExistente` + `agregarCorreoComoCredencial` (más abajo).
+  // El correo ajeno lo frena el upsert con EMAIL_BELONGS_TO_OTHER_CEDULA
+  // (handleBackendError → showEmailOwnerWithInfo).
 
   shouldShowError(controlName: string, form: FormGroup = this.formHojaDeVida2): boolean {
     const control = form.get(controlName);
@@ -1622,6 +2119,19 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     if (Array.isArray(v)) return v.length > 0;
     if (typeof v === 'boolean') return v;
     return String(v).trim().length > 0;
+  }
+
+  /**
+   * Estado AMARILLO (advertencia) del usuario del correo. Solo aplica a ese
+   * control y nunca compite con el rojo: si el campo tiene un error visible,
+   * gana el error y el aviso se calla para no mezclar dos mensajes.
+   * Es puramente visual: no toca validez ni impide guardar.
+   */
+  tieneAvisoDominio(controlName: string, form: FormGroup = this.formHojaDeVida2): boolean {
+    return controlName === 'correoUsuario'
+      && form === this.formHojaDeVida2
+      && this.avisoDominioEnUsuario
+      && !this.shouldShowError(controlName, form);
   }
 
   // ----------------------------------------------------
@@ -1849,9 +2359,19 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   // Utils
   toYmd(d: any): string {
     if (!d) return '';
-    const date = new Date(d);
+    // Cadena que ya viene como YYYY-MM-DD (borrador/prefill): se respeta tal
+    // cual. Pasarla por `new Date()` la interpreta en UTC y corre el día.
+    if (typeof d === 'string') {
+      const m = /^(\d{4}-\d{2}-\d{2})/.exec(d.trim());
+      if (m) return m[1];
+    }
+    const date = d instanceof Date ? d : new Date(d);
     if (isNaN(date.getTime())) return '';
-    return date.toISOString().split('T')[0];
+    // En LOCAL, no UTC: con `toISOString()` la fecha retrocedía un día para
+    // quien llenara el formulario desde un huso horario positivo (Europa).
+    const mm = String(date.getMonth() + 1).padStart(2, '0');
+    const dd = String(date.getDate()).padStart(2, '0');
+    return `${date.getFullYear()}-${mm}-${dd}`;
   }
 
   // ----------------------------------------------------
@@ -2253,6 +2773,28 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
    * (`hoy.getFullYear() - nacimiento.getFullYear()`) da un año de más a quien
    * todavía no cumple, que es justo el borde que hay que cuidar acá.
    */
+  /** RF-047: edad del hijo (años cumplidos exactos año/mes/día); null si no hay fecha válida. */
+  edadDeHijo(g: AbstractControl | null | undefined): number | null {
+    const nac = this.aFecha(g?.get?.('fechaNacimientoHijo')?.value);
+    return nac ? this.edadCumplida(nac) : null;
+  }
+
+  /**
+   * RF-047: opciones de ocupación válidas para un hijo según su edad. Sin fecha aún → se
+   * muestran todas (no se puede filtrar). Data-driven: una opción aplica si su [edadMin, edadMax]
+   * contiene la edad (cotas null = sin límite). La regla "menor de 18" (edad < 18) la expresa el
+   * catálogo poniendo edad_minima=18 a las ocupaciones que NO aplican a menores. Sin llaves de
+   * edad en el catálogo (estado actual, pendiente de aprobación) = sin filtro (retrocompatible).
+   */
+  ocupacionesParaHijo(g: AbstractControl | null | undefined): { codigo: string; descripcion: string }[] {
+    const edad = this.edadDeHijo(g);
+    const base = this.ocupacionesHijo;
+    if (edad === null) return base;
+    return base.filter(o =>
+      (o.edadMin === null || edad >= o.edadMin) &&
+      (o.edadMax === null || edad <= o.edadMax));
+  }
+
   private edadCumplida(nacimiento: Date, referencia: Date = new Date()): number {
     let edad = referencia.getFullYear() - nacimiento.getFullYear();
     const cumpleEsteAno =
@@ -2644,6 +3186,21 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     const vivienda = cand.vivienda ?? {};
     const expResumen = cand.experiencia_resumen ?? {};
     const formacion0 = Array.isArray(cand.formaciones) && cand.formaciones.length ? cand.formaciones[0] : {};
+    // RF-026: bloques adicionales que ahora devuelve el prefill.
+    const dot = cand.dotacion ?? {};
+    const emer = cand.emergencia ?? {};
+    const cony = cand.conyuge ?? {};
+    const padre = cand.padre ?? {};
+    const madre = cand.madre ?? {};
+    const evalc = cand.evaluacion ?? {};
+    const entr = cand.entrevista ?? {};
+    const exp0 = Array.isArray(cand.experiencias) && cand.experiencias.length ? cand.experiencias[0] : {};
+    const rp = Array.isArray(cand.referencias_personales) ? cand.referencias_personales : [];
+    const rf = Array.isArray(cand.referencias_familiares) ? cand.referencias_familiares : [];
+    const rp0 = rp[0] ?? {}, rp1 = rp[1] ?? {};
+    const rf0 = rf[0] ?? {}, rf1 = rf[1] ?? {};
+    const esOtros = formacion0.nivel === 'OTROS';
+    const hijosBk: any[] = Array.isArray(cand.hijos) ? cand.hijos : [];
 
     // Email → usuario + dominio (el observable de `correo` arma el correo completo).
     const email = String(contacto.email || '');
@@ -2651,6 +3208,10 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     const correoUsuario = at > 0 ? email.slice(0, at) : '';
     const correoDominio = at > 0 ? email.slice(at + 1) : '';
 
+    // El orden de las claves importa: cada gatillo condicional (estadoCivil, viveConyuge,
+    // elPadreVive/madreVive, escolaridad, experienciaLaboral, numHijosDependientes) va ANTES
+    // que los campos que su toggle habilita, para que patchValue asigne el valor DESPUÉS de
+    // que el toggle haya corrido (si no, el toggle los vaciaría).
     f.patchValue({
       pNombre: cand.primer_nombre || '',
       sNombre: cand.segundo_nombre || '',
@@ -2658,7 +3219,6 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       sApellido: cand.segundo_apellido || '',
       genero: cand.sexo || '',
       fechaNacimiento: toDate(cand.fecha_nacimiento),
-      estadoCivil: cand.estado_civil || '',
       fechaExpedicionCC: toDate(info.fecha_expedicion),
 
       correoUsuario,
@@ -2671,25 +3231,188 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       zonaResidencia: residencia.barrio || '',
       tiempoResidenciaZona: residencia.hace_cuanto_vive || '',
       lugarAnteriorResidencia: residencia.lugar_anterior || '',
+      // RF-032: residencia anterior (DESPUÉS de tiempoResidenciaZona para que el toggle ya haya
+      // habilitado los controles). Depto/municipio se rehidratan por setDeptCity más abajo.
       razonCambioResidencia: residencia.razon_mudanza || '',
+      direccionResidenciaAnterior: residencia.residencia_anterior_direccion || '',
+      barrioResidenciaAnterior: residencia.residencia_anterior_barrio || '',
       zonasConocidas: residencia.zonas_del_pais || '',
 
-      escolaridad: formacion0.nivel || '',
+      // Datos propios que antes no se rehidrataban (RF-026/028)
+      rh: cand.rh || '',
+      lateralidad: cand.zurdo_diestro || '',
+      tallaChaqueta: dot.chaqueta ?? '',
+      tallaPantalon: dot.pantalon ?? '',
+      tallaCamisa: dot.camisa ?? '',
+      tallaCalzado: dot.calzado ?? '',
 
+      // Contacto de emergencia (RF-033/035). Compat legacy (RF-029 caso 2): si no hay componentes
+      // separados pero sí `nombre` completo, se muestra en "primer nombre" (editable) sin perderlo.
+      // Depto/municipio se rehidratan por setDeptCity más abajo.
+      emergenciaPrimerNombre: emer.primer_nombre || emer.nombre || '',
+      emergenciaSegundoNombre: emer.segundo_nombre || '',
+      emergenciaPrimerApellido: emer.primer_apellido || '',
+      emergenciaSegundoApellido: emer.segundo_apellido || '',
+      familiarEmergencia: emer.nombre || '',
+      parentescoFamiliarEmergencia: emer.parentesco || '',
+      telefonoFamiliarEmergencia: emer.telefono || '',
+      ocupacionFamiliarEmergencia: emer.ocupacion || '',
+      direccionFamiliarEmergencia: emer.direccion || '',
+      barrioFamiliarEmergencia: emer.barrio || '',
+
+      // Cónyuge (estadoCivil primero → viveConyuge → detalles)
+      estadoCivil: cand.estado_civil || '',
+      viveConyuge: cony.vive_con || '',
+      nombresConyuge: cony.nombre || '',
+      apellidosConyuge: cony.apellido || '',
+      documentoIdentidadConyuge: cony.numero_de_documento || '',
+      ocupacionConyuge: cony.ocupacion || '',
+      telefonoConyuge: cony.telefono || '',
+      direccionConyuge: cony.direccion || '',
+      barrioMunicipioConyugue: cony.barrio || '',
+
+      // Padre (elPadreVive primero → detalles) — RF-040: nombre en componentes.
+      elPadreVive: padre.vive_con || '',
+      nombrePadre: padre.nombre || '',
+      padrePrimerNombre: padre.primer_nombre || '',
+      padreSegundoNombre: padre.segundo_nombre || '',
+      padrePrimerApellido: padre.primer_apellido || '',
+      padreSegundoApellido: padre.segundo_apellido || '',
+      ocupacionPadre: padre.ocupacion || '',
+      direccionPadre: padre.direccion || '',
+      telefonoPadre: padre.telefono || '',
+      barrioPadre: padre.barrio || '',
+
+      // Madre — RF-040: nombre en componentes.
+      madreVive: madre.vive_con || '',
+      nombreMadre: madre.nombre || '',
+      madrePrimerNombre: madre.primer_nombre || '',
+      madreSegundoNombre: madre.segundo_nombre || '',
+      madrePrimerApellido: madre.primer_apellido || '',
+      madreSegundoApellido: madre.segundo_apellido || '',
+      ocupacionMadre: madre.ocupacion || '',
+      direccionMadre: madre.direccion || '',
+      telefonoMadre: madre.telefono || '',
+      barrioMadre: madre.barrio || '',
+
+      // Referencias personales — RF-040: nombre en componentes.
+      nombreReferenciaPersonal1: rp0.nombre || '',
+      refPersonal1PrimerNombre: rp0.primer_nombre || '',
+      refPersonal1SegundoNombre: rp0.segundo_nombre || '',
+      refPersonal1PrimerApellido: rp0.primer_apellido || '',
+      refPersonal1SegundoApellido: rp0.segundo_apellido || '',
+      telefonoReferencia1: rp0.telefono || '',
+      ocupacionReferencia1: rp0.ocupacion || '',
+      direccionReferenciaPersonal1: rp0.direccion || '',
+      tiempoConoceReferenciaPersonal1: rp0.tiempo_conoce || '',
+      parentescoReferenciaPersonal1: rp0.parentesco || '',
+      nombreReferenciaPersonal2: rp1.nombre || '',
+      refPersonal2PrimerNombre: rp1.primer_nombre || '',
+      refPersonal2SegundoNombre: rp1.segundo_nombre || '',
+      refPersonal2PrimerApellido: rp1.primer_apellido || '',
+      refPersonal2SegundoApellido: rp1.segundo_apellido || '',
+      telefonoReferencia2: rp1.telefono || '',
+      ocupacionReferencia2: rp1.ocupacion || '',
+      direccionReferenciaPersonal2: rp1.direccion || '',
+      tiempoConoceReferenciaPersonal2: rp1.tiempo_conoce || '',
+      parentescoReferenciaPersonal2: rp1.parentesco || '',
+      // Referencias familiares — RF-040: nombre en componentes.
+      nombreReferenciaFamiliar1: rf0.nombre || '',
+      refFamiliar1PrimerNombre: rf0.primer_nombre || '',
+      refFamiliar1SegundoNombre: rf0.segundo_nombre || '',
+      refFamiliar1PrimerApellido: rf0.primer_apellido || '',
+      refFamiliar1SegundoApellido: rf0.segundo_apellido || '',
+      telefonoReferenciaFamiliar1: rf0.telefono || '',
+      ocupacionReferenciaFamiliar1: rf0.ocupacion || '',
+      direccionReferenciaFamiliar1: rf0.direccion || '',
+      parentescoReferenciaFamiliar1: rf0.parentesco || '',
+      nombreReferenciaFamiliar2: rf1.nombre || '',
+      refFamiliar2PrimerNombre: rf1.primer_nombre || '',
+      refFamiliar2SegundoNombre: rf1.segundo_nombre || '',
+      refFamiliar2PrimerApellido: rf1.primer_apellido || '',
+      refFamiliar2SegundoApellido: rf1.segundo_apellido || '',
+      telefonoReferenciaFamiliar2: rf1.telefono || '',
+      ocupacionReferenciaFamiliar2: rf1.ocupacion || '',
+      direccionReferenciaFamiliar2: rf1.direccion || '',
+      parentescoReferenciaFamiliar2: rf1.parentesco || '',
+
+      // Escolaridad (grado primero → detalle de colegio / educación superior)
+      escolaridad: formacion0.nivel || '',
+      nivelEducacionSuperior: esOtros ? (formacion0.estudios_extra || '') : '',
+      carreraEstudio: esOtros ? (formacion0.titulo_obtenido || '') : '',
+      nombreInstitucion: esOtros ? '' : (formacion0.institucion || ''),
+      anoFinalizacion: esOtros || !formacion0.anio_finalizacion ? '' : toDate(`${formacion0.anio_finalizacion}-01-01`),
+      tituloObtenido: esOtros ? '' : (formacion0.titulo_obtenido || ''),
+      estudiosExtrasSelect: esOtros ? [] : splitMulti(formacion0.estudios_extra),
       estudiaActualmente: boolToSiNo(vivienda.estudia_actualmente),
+
+      // Experiencia laboral (gatillo primero → detalle)
+      // RF-036/043/044: territorio empresa (depto/mpio vía setDeptCity abajo) + jefe separado.
       experienciaLaboral: boolToSiNo(expResumen.tiene_experiencia),
+      nombreEmpresa1: exp0.empresa || '',
+      telefonosEmpresa1: exp0.telefonos || '',
+      barrioEmpresa1: exp0.barrio || '',
+      direccionEmpresa1: exp0.direccion || '',
+      nombreJefe1: exp0.nombre_jefe || '',
+      jefePrimerNombre1: exp0.jefe_primer_nombre || '',
+      jefePrimerApellido1: exp0.jefe_primer_apellido || '',
+      cargoJefe1: exp0.cargo_jefe || '',
+      telefonoJefe1: exp0.telefono_jefe || '',
+      cargoEmpresa1: exp0.cargo || '',
+      fechaRetiro1: toDate(exp0.fecha_retiro),
+      motivoRetiro1: exp0.motivo_retiro || '',
+      tiempoExperiencia: expResumen.tiempo_experiencia_texto || exp0.tiempo_trabajado || '',
+      empresas_laborado: expResumen.empresas_laborado || '',
+      areaExperiencia: splitMulti(expResumen.area_experiencia),
+
+      // Evaluación
+      relacionFamiliar: evalc.relacion_familiar || '',
+      desempenoLaboral: evalc.rendimiento_laboral || '',
+      felicitaciones: evalc.porque_lo_felicitarian || '',
+      situacionConflictiva: evalc.malentendido || '',
+      actividadesDiferentes: evalc.actividades_diarias || '',
+      personas_a_cargo: splitMulti(evalc.personas_a_cargo),
+
+      // Vivienda / entrevista
       familiaSolo: boolToSiNo(vivienda.familia_un_solo_ingreso),
       caracteristicasVivienda: vivienda.caracteristicas_vivienda || '',
       numeroHabitaciones: vivienda.num_habitaciones ?? '',
       personasPorHabitacion: vivienda.personas_por_habitacion ?? '',
-      numHijosDependientes: vivienda.num_hijos_dependen_economicamente ?? 0,
       cuidadorHijos: vivienda.responsable_hijos || '',
+      fuenteVacante: entr.como_se_entero || '',
+      numHijosDependientes: hijosBk.length || (vivienda.num_hijos_dependen_economicamente ?? 0),
 
       conQuienViveChecks: splitMulti(vivienda.personas_con_quien_convive),
       expectativasVidaChecks: splitMulti(vivienda.expectativas_de_vida),
-      areaExperiencia: splitMulti(expResumen.area_experiencia),
       tiposViviendaChecks: splitMulti(vivienda.tipo_vivienda),
       comodidadesChecks: splitMulti(vivienda.servicios),
+    });
+
+    // RF-048/050: estado de carga documental recuperado del prefill (reingreso).
+    this.soporteHijoPrefill = {};
+    this.hojaVidaPrefill = { cargado: !!cand.hoja_vida_cargada, nombre: cand.hoja_vida_nombre || '' };
+
+    // Hijos: numHijosDependientes ya reconstruyó el FormArray; se pueblan las filas.
+    const arrHijos: any = f.get('hijos');
+    hijosBk.forEach((h, i) => {
+      // RF-048: recordar si este hijo ya tiene soporte cargado (para mostrar el estado).
+      if (h.soporte_cargado) this.soporteHijoPrefill[i] = { cargado: true, nombre: h.soporte_nombre || 'documento' };
+      const g = arrHijos?.at?.(i);
+      if (g) g.patchValue({
+        // RF-045: reponer partes estructuradas; el nombre legacy queda de respaldo.
+        hijoPrimerNombre: h.primer_nombre || '',
+        hijoSegundoNombre: h.segundo_nombre || '',
+        hijoPrimerApellido: h.primer_apellido || '',
+        hijoSegundoApellido: h.segundo_apellido || '',
+        nombreHijo: h.nombre || '',
+        sexoHijo: h.sexo || '',
+        fechaNacimientoHijo: toDate(h.fecha_nac),
+        // RF-046: tipo de documento del dependiente.
+        tipoDocHijo: h.tipo_documento || '',
+        docIdentidadHijo: h.numero_de_documento || '',
+        ocupacionHijo: h.ocupacion || '',
+        cursoHijo: h.curso || '',
+      });
     });
 
     // Cascadas departamento → municipio: set del depto dispara el listener que
@@ -2697,6 +3420,20 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     this.setDeptCity('departamentoExpedicionCC', 'municipioExpedicionCC', info.depto_expedicion, info.mpio_expedicion);
     this.setDeptCity('departamentoNacimiento', 'municipioNacimiento', info.depto_nacimiento, info.mpio_nacimiento);
     this.setDeptCity('departamento', 'ciudad', cand.departamento, cand.municipio);
+    // RF-032/035: cascadas nuevas. Residencia anterior solo tiene valor si NO era "TODO LA VIDA"
+    // (si vacío, canonDepto lo ignora). El contacto de emergencia siempre puede hidratarse.
+    this.setDeptCity('departamentoResidenciaAnterior', 'municipioResidenciaAnterior', residencia.residencia_anterior_departamento, residencia.residencia_anterior_municipio);
+    this.setDeptCity('departamentoEmergencia', 'municipioEmergencia', emer.departamento, emer.municipio);
+    // RF-036/044: territorio de la empresa anterior.
+    this.setDeptCity('departamentoEmpresa1', 'municipioEmpresa1', exp0.departamento, exp0.municipio);
+    // RF-036 (familia): territorio de cónyuge, padre, madre y las 4 referencias.
+    this.setDeptCity('departamentoConyuge', 'municipioConyuge', cony.departamento, cony.municipio);
+    this.setDeptCity('departamentoPadre', 'municipioPadre', padre.departamento, padre.municipio);
+    this.setDeptCity('departamentoMadre', 'municipioMadre', madre.departamento, madre.municipio);
+    this.setDeptCity('departamentoRefPersonal1', 'municipioRefPersonal1', rp0.departamento, rp0.municipio);
+    this.setDeptCity('departamentoRefPersonal2', 'municipioRefPersonal2', rp1.departamento, rp1.municipio);
+    this.setDeptCity('departamentoRefFamiliar1', 'municipioRefFamiliar1', rf0.departamento, rf0.municipio);
+    this.setDeptCity('departamentoRefFamiliar2', 'municipioRefFamiliar2', rf1.departamento, rf1.municipio);
 
     f.updateValueAndValidity();
     this.cdr.markForCheck();
@@ -2708,6 +3445,17 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       timer: 3500,
       showConfirmButton: false,
     });
+
+    // RF-026/032: reanudar desde el último paso guardado (no siempre en el paso 1). Solo si
+    // el preregistro está incompleto; un formulario ya FINALIZADO se deja en el paso 0.
+    const destino = Math.min(Number(cand.formulario_paso) || 0, 4);
+    const completo = Number(cand.formulario_completo) === 1;
+    if (destino > 0 && !completo && this.stepper) {
+      const wasLinear = this.stepper.linear;
+      this.stepper.linear = false;
+      this.stepper.selectedIndex = destino;
+      Promise.resolve().then(() => { if (this.stepper) this.stepper.linear = wasLinear; });
+    }
     return true;
   }
 
@@ -2773,10 +3521,12 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
             controles: [
               'zonaResidencia', 'departamento', 'ciudad', 'direccionResidencia',
               'numCelular', 'numWha', 'conQuienViveChecks', 'tiempoResidenciaZona',
+              'departamentoResidenciaAnterior', 'municipioResidenciaAnterior',
+              'barrioResidenciaAnterior', 'direccionResidenciaAnterior', 'razonCambioResidencia',
             ],
           },
           { titulo: 'Correo Electrónico', controles: ['correoUsuario', 'correoDominio', 'correo'] },
-          { titulo: 'Información de Perfil', controles: ['escolaridad', 'expectativasVidaChecks'] },
+          { titulo: 'Información de Perfil', controles: ['escolaridad', 'nivelEducacionSuperior', 'carreraEstudio', 'expectativasVidaChecks'] },
         ],
       },
       {
@@ -2789,13 +3539,15 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
           },
           {
             titulo: 'Residencia (Detalles)',
-            controles: ['lugarAnteriorResidencia', 'razonCambioResidencia', 'zonasConocidas'],
+            controles: ['zonasConocidas'],
           },
           {
             titulo: 'Contacto de Emergencia',
             controles: [
-              'familiarEmergencia', 'parentescoFamiliarEmergencia', 'telefonoFamiliarEmergencia',
-              'ocupacionFamiliarEmergencia', 'direccionFamiliarEmergencia', 'barrioFamiliarEmergencia',
+              'emergenciaPrimerNombre', 'emergenciaSegundoNombre', 'emergenciaPrimerApellido',
+              'emergenciaSegundoApellido', 'parentescoFamiliarEmergencia', 'telefonoFamiliarEmergencia',
+              'ocupacionFamiliarEmergencia', 'departamentoEmergencia', 'municipioEmergencia',
+              'barrioFamiliarEmergencia', 'direccionFamiliarEmergencia',
             ],
           },
           {
@@ -2814,41 +3566,57 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
             titulo: 'Cónyuge',
             controles: [
               'nombresConyuge', 'apellidosConyuge', 'viveConyuge', 'documentoIdentidadConyuge',
-              'ocupacionConyuge', 'telefonoConyuge', 'direccionConyuge', 'barrioMunicipioConyugue',
+              'ocupacionConyuge', 'telefonoConyuge',
+              // RF-036 (familia): territorio antes de la dirección.
+              'departamentoConyuge', 'municipioConyuge', 'direccionConyuge', 'barrioMunicipioConyugue',
             ],
           },
           {
             titulo: 'Padres',
             controles: [
-              'nombrePadre', 'elPadreVive', 'ocupacionPadre', 'direccionPadre', 'barrioPadre', 'telefonoPadre',
-              'nombreMadre', 'madreVive', 'ocupacionMadre', 'direccionMadre', 'barrioMadre', 'telefonoMadre',
+              // RF-040: nombre en componentes (opcionales).
+              'padrePrimerNombre', 'padreSegundoNombre', 'padrePrimerApellido', 'padreSegundoApellido',
+              'elPadreVive', 'ocupacionPadre', 'departamentoPadre', 'municipioPadre', 'direccionPadre', 'barrioPadre', 'telefonoPadre',
+              'madrePrimerNombre', 'madreSegundoNombre', 'madrePrimerApellido', 'madreSegundoApellido',
+              'madreVive', 'ocupacionMadre', 'departamentoMadre', 'municipioMadre', 'direccionMadre', 'barrioMadre', 'telefonoMadre',
             ],
           },
           {
             titulo: 'Referencia Personal 1',
             controles: [
-              'nombreReferenciaPersonal1', 'telefonoReferencia1', 'ocupacionReferencia1',
+              // RF-040: primer nombre/apellido obligatorios.
+              'refPersonal1PrimerNombre', 'refPersonal1SegundoNombre', 'refPersonal1PrimerApellido', 'refPersonal1SegundoApellido',
+              'telefonoReferencia1', 'ocupacionReferencia1',
+              'departamentoRefPersonal1', 'municipioRefPersonal1',
               'direccionReferenciaPersonal1', 'tiempoConoceReferenciaPersonal1',
+              'parentescoReferenciaPersonal1',
             ],
           },
           {
             titulo: 'Referencia Personal 2',
             controles: [
-              'nombreReferenciaPersonal2', 'telefonoReferencia2', 'ocupacionReferencia2',
+              'refPersonal2PrimerNombre', 'refPersonal2SegundoNombre', 'refPersonal2PrimerApellido', 'refPersonal2SegundoApellido',
+              'telefonoReferencia2', 'ocupacionReferencia2',
+              'departamentoRefPersonal2', 'municipioRefPersonal2',
               'direccionReferenciaPersonal2', 'tiempoConoceReferenciaPersonal2',
+              'parentescoReferenciaPersonal2',
             ],
           },
           {
             titulo: 'Referencia Familiar 1',
             controles: [
-              'nombreReferenciaFamiliar1', 'telefonoReferenciaFamiliar1', 'ocupacionReferenciaFamiliar1',
+              'refFamiliar1PrimerNombre', 'refFamiliar1SegundoNombre', 'refFamiliar1PrimerApellido', 'refFamiliar1SegundoApellido',
+              'telefonoReferenciaFamiliar1', 'ocupacionReferenciaFamiliar1',
+              'departamentoRefFamiliar1', 'municipioRefFamiliar1',
               'direccionReferenciaFamiliar1', 'parentescoReferenciaFamiliar1',
             ],
           },
           {
             titulo: 'Referencia Familiar 2',
             controles: [
-              'nombreReferenciaFamiliar2', 'telefonoReferenciaFamiliar2', 'ocupacionReferenciaFamiliar2',
+              'refFamiliar2PrimerNombre', 'refFamiliar2SegundoNombre', 'refFamiliar2PrimerApellido', 'refFamiliar2SegundoApellido',
+              'telefonoReferenciaFamiliar2', 'ocupacionReferenciaFamiliar2',
+              'departamentoRefFamiliar2', 'municipioRefFamiliar2',
               'direccionReferenciaFamiliar2', 'parentescoReferenciaFamiliar2',
             ],
           },
@@ -2860,9 +3628,11 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
           {
             titulo: 'Experiencia Laboral',
             controles: [
-              'experienciaLaboral', 'nombreEmpresa1', 'telefonosEmpresa1', 'direccionEmpresa1',
-              'nombreJefe1', 'cargoEmpresa1', 'areaExperiencia', 'fechaRetiro1',
-              'tiempoExperiencia', 'motivoRetiro1', 'empresas_laborado',
+              // RF-036/043/044: empresa (territorio+tel) / cargo candidato / jefe (nombre+cargo+tel) separados.
+              'experienciaLaboral', 'nombreEmpresa1', 'departamentoEmpresa1', 'municipioEmpresa1',
+              'barrioEmpresa1', 'direccionEmpresa1', 'telefonosEmpresa1',
+              'cargoEmpresa1', 'areaExperiencia', 'fechaRetiro1', 'tiempoExperiencia', 'motivoRetiro1', 'empresas_laborado',
+              'jefePrimerNombre1', 'jefePrimerApellido1', 'cargoJefe1', 'telefonoJefe1',
             ],
           },
           { titulo: 'Hijos', controles: ['numHijosDependientes', 'cuidadorHijos', 'hijos'] },
@@ -2877,7 +3647,8 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
             ],
           },
           {
-            titulo: 'Evaluación (Opcional)',
+            // RF-049: obligatoria (los controles ya llevan Validators.required).
+            titulo: 'Evaluación ocupacional',
             controles: [
               'relacionFamiliar', 'desempenoLaboral', 'felicitaciones',
               'situacionConflictiva', 'actividadesDiferentes',
@@ -2987,8 +3758,33 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
    * parecería roto; así se salta al paso que falta y se explica por qué.
    */
   siguientePaso(step: number): void {
-    if (!this.revisarPasosHasta(step)) return;
-    this.stepper.next();
+    if (this.guardandoPaso) return;              // RF-024: evita doble solicitud
+    if (!this.revisarPasosHasta(step)) return;   // RF-016/027: valida el paso actual
+    // RF-025/023: persistir el paso en BD y avanzar SOLO si el guardado fue exitoso.
+    this.guardandoPaso = true;
+    const payload: any = this.buildPayload(this.formHojaDeVida2.getRawValue());
+    payload.formulario_paso = step + 1;          // último paso alcanzado (0-based → siguiente)
+    this.registroProcesoContratacion.crearActualizarCandidato2(payload).subscribe({
+      next: (resp: any) => {
+        this.guardandoPaso = false;
+        this.mostrarGuardadoOk(resp?.offline === true);
+        this.stepper.next();
+      },
+      error: (err: any) => {
+        this.guardandoPaso = false;
+        this.handleBackendError(err);            // RF-023/025: permanece en el paso, no avanza
+      },
+    });
+  }
+
+  /** RF-033: feedback discreto de guardado (toast, no interrumpe el flujo). */
+  private mostrarGuardadoOk(offline: boolean): void {
+    if (!this.isBrowser) return;
+    Swal.fire({
+      toast: true, position: 'top-end', icon: offline ? 'info' : 'success',
+      title: offline ? 'Guardado sin conexión (se sincronizará)' : 'Información guardada',
+      showConfirmButton: false, timer: 1600, timerProgressBar: true,
+    });
   }
 
   /** "Anterior": volver nunca se bloquea, aunque un paso previo quedara incompleto. */
@@ -3007,6 +3803,49 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
    * Revisa los pasos 0..`hasta`. En el primero incompleto: salta a él, marca sus
    * campos y avisa qué falta. Devuelve true solo si todos están completos.
    */
+  /**
+   * Resumen TOTAL para el envío final: junta los pendientes de TODOS los pasos
+   * en un solo aviso (el flujo de "Siguiente" usa `revisarPasosHasta`, que va
+   * paso a paso). Marca todo como tocado, lleva al primer paso con faltantes y
+   * devuelve true si bloqueó el envío.
+   */
+  private avisarPendientesTotales(): boolean {
+    const bloques: string[] = [];
+    let total = 0;
+    let primerPaso = -1;
+
+    for (let i = 0; i < this.STEP_KEYS.length; i++) {
+      this.marcarPasoComoTocado(i);
+      const pendientes = this.pendientesDelPaso(i);
+      if (!pendientes.length) continue;
+      if (primerPaso < 0) primerPaso = i;
+      total += pendientes.reduce((n, s) => n + s.campos.length, 0);
+      const secciones = pendientes.map(s =>
+        `<div style="margin:4px 0 6px;"><b>${this.esc(s.seccion)}</b>` +
+        `<ul style="margin:2px 0 0 18px;padding:0;">` +
+        s.campos.map(c => `<li>${this.esc(c.campo)}: ${this.esc(c.motivo.toLowerCase())}</li>`).join('') +
+        `</ul></div>`
+      ).join('');
+      bloques.push(`<div style="margin-bottom:10px;"><div style="font-weight:700;">Paso ${i + 1}</div>${secciones}</div>`);
+    }
+
+    if (primerPaso < 0) return false;
+
+    Swal.fire({
+      icon: 'warning',
+      title: `Falta${total === 1 ? '' : 'n'} ${total} campo${total === 1 ? '' : 's'} por completar`,
+      html: `<div style="text-align:left;max-height:300px;overflow:auto;">${bloques.join('')}</div>
+             <p style="text-align:left;font-size:12px;color:#6b7280;margin:10px 0 0;">
+               Lo llevamos al primer paso con pendientes; los campos quedaron marcados en rojo.</p>`,
+      confirmButtonText: 'Completar ahora',
+      confirmButtonColor: '#111827',
+      width: 560,
+    }).then(() => this.enfocarPrimerCampoConError());
+
+    if (this.stepper && this.stepper.selectedIndex !== primerPaso) this.stepper.selectedIndex = primerPaso;
+    return true;
+  }
+
   private revisarPasosHasta(hasta: number): boolean {
     // Candado duro de las fechas del documento (edad mínima y coherencia
     // nacimiento/expedición). Va antes del recorrido por pasos para que el
@@ -3184,6 +4023,11 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       { control: 'municipioExpedicionCC', search: this.searchMunExp },
       { control: 'departamentoNacimiento', search: this.searchDeptoNac },
       { control: 'municipioNacimiento', search: this.searchMunNac },
+      // RF-032/035: cascadas nuevas (para espejar el error rojo al validar el paso).
+      { control: 'departamentoResidenciaAnterior', search: this.searchDeptoResAnt },
+      { control: 'municipioResidenciaAnterior', search: this.searchMunResAnt },
+      { control: 'departamentoEmergencia', search: this.searchDeptoEmer },
+      { control: 'municipioEmergencia', search: this.searchMunEmer },
       { control: 'correoDominio', search: this.searchDominio },
     ];
   }
@@ -3204,9 +4048,12 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       this.formHojaDeVida2.markAllAsTouched();
       this.espejarErroresAutocompletado();
 
-      // Mismo candado que el botón "Siguiente": salta al primer paso incompleto
-      // (incluye el cruce fecha expedición/nacimiento) y dice qué campo falta.
-      if (!this.revisarPasosHasta(this.STEP_KEYS.length - 1)) return;
+      // Candado duro de fechas primero (mensaje específico) y después el
+      // RESUMEN COMPLETO: al finalizar se listan los pendientes de TODOS los
+      // pasos en un solo aviso (no solo el primer paso incompleto) y se
+      // bloquea el envío hasta que todo esté correcto.
+      if (this.bloqueadoPorFechasIdentidad()) return;
+      if (this.avisarPendientesTotales()) return;
 
       // Quedó inválido por algo que no está en el mapa de pasos.
       let firstInvalidControl = '';
@@ -3239,36 +4086,22 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    // Backend duplicate check
     const raw = this.formHojaDeVida2.getRawValue();
-    const correo = String(raw.correo || '').trim().toUpperCase();
     const cedula = String(raw.numeroCedula || '').trim();
 
-    try {
-      const check: any = await firstValueFrom(this.candidateS.validarCorreoCedula(correo, cedula));
-      if (check?.correo_repetido) {
-        let msg = 'El correo ya existe en nuestro sistema.';
-        if (check.duplicado_info) {
-          msg = `El correo ya está en uso por:<br><b>${this.esc(check.duplicado_info.nombres)} ${this.esc(check.duplicado_info.apellidos)}</b><br>Documento: <b>${this.esc(check.duplicado_info.documento)}</b>`;
-        }
-        Swal.fire({
-          icon: 'error',
-          title: '¡Correo duplicado!',
-          html: msg
-        });
-        return;
-      }
-    } catch (e) {
-      // Esta consulta es una cortesía para avisar temprano. Si el endpoint está
-      // caído NO se puede dejar a la persona sin poder enviar: el upsert del
-      // backend rechaza el correo ajeno con EMAIL_BELONGS_TO_OTHER_CEDULA y ese
-      // caso ya lo trata `handleBackendError`.
-      console.warn('[correo] no se pudo validar previamente, se continúa', e);
-    }
+    // Del correo duplicado se encarga el UPSERT del backend: rechaza el correo
+    // ajeno con EMAIL_BELONGS_TO_OTHER_CEDULA (con el dueño incluido) y ese caso
+    // lo pinta `handleBackendError`. El "aviso temprano" que había acá consultaba
+    // /validar-correo-cedula esperando el contrato Django (`correo_repetido`),
+    // pero el endpoint Java devuelve `correoExiste` SIEMPRE en false (stub):
+    // era una llamada bloqueante que no podía detectar nada.
 
     // Build Payload
     this.numeroCedula = cedula;
-    const payload = this.buildPayload(raw);
+    const payload: any = this.buildPayload(raw);
+    // RF-034/032: al finalizar se marca el preregistro como COMPLETO (último paso incluido).
+    payload.formulario_paso = 5;
+    payload.formulario_completo = 1;
 
     // Send
     this.enviando = true;
@@ -3293,16 +4126,19 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
           }
           this.numeroCedula = upsertResp.numero_documento ?? this.numeroCedula;
 
-          // Formulario Vacantes Part 2
-          const part2: any = await firstValueFrom(this.registroProcesoContratacion.formulario_vacantes(payload));
-          if (!part2 || (!part2.ok && !part2.success && !part2.message)) {
-            return this.handleBackendError(part2, 'Ocurrió un error guardando tu experiencia/vacante.');
-          }
+          // NOTA: ya no se llama a subirParte2 aquí. La entrevista (oficina,
+          // cómo se enteró, expectativas) viaja dentro del upsert anterior; el
+          // subirParte2 del backend Java CREA una entrevista nueva en cada
+          // llamada y duplicaba el registro del candidato en cada envío.
 
           // Upload Files
           let filesOk = true;
           try {
             filesOk = await this.subirTodosLosArchivos();
+            // RF-048: los soportes de los hijos se suben aquí también (owner_id = documento del
+            // hijo). No bloqueante: si alguno falla, el registro queda completo igual.
+            const soportesOk = await this.subirSoportesHijos();
+            filesOk = filesOk && soportesOk;
           } catch(e) {
             filesOk = false;
           }
@@ -3318,7 +4154,24 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
           this.borradorDeshabilitado = true;
           this.limpiarBorrador();
 
-          Swal.fire(filesOk ? '¡Éxito!' : 'Proceso Incompleto', filesOk ? 'Tu información general ha sido guardada exitosamente.' : 'La información guardó, pero hubo un problema subiendo tu Hoja de Vida. Intenta enviarla más tarde.', filesOk ? 'success' : 'warning');
+          if (filesOk) {
+            // El formulario se llena en computadores de oficina compartidos: al
+            // cerrar el aviso se recarga la página para que los datos personales
+            // no queden en pantalla para la siguiente persona (el borrador ya se
+            // borró y la URL conserva ?empresa= y ?oficina=).
+            await Swal.fire({
+              icon: 'success',
+              title: '¡Éxito!',
+              text: 'Tu información fue guardada exitosamente. Al cerrar este aviso el formulario quedará listo para un nuevo registro.',
+              confirmButtonText: 'Terminar',
+              confirmButtonColor: '#111827',
+            });
+            if (this.isBrowser) window.location.reload();
+          } else {
+            // No se recarga: la persona puede volver a pulsar "Enviar" para
+            // reintentar la subida de la hoja de vida (el upsert es idempotente).
+            Swal.fire('Proceso Incompleto', 'La información guardó, pero hubo un problema subiendo tu Hoja de Vida. Pulsa "Enviar formulario" otra vez para reintentar.', 'warning');
+          }
         } catch (error) {
            this.handleBackendError(error, 'Fallo procesando la carga (Parte 2)');
         } finally {
@@ -3553,6 +4406,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
 
     // Construct Dynamic Payload
     const formValue = {
+      "formulario_paso": 1,   // RF-025: el paso 0 (Pre-registro) queda guardado en BD
       "oficina": upper(g('oficina')),
       "tipo_doc": g('tipoDoc'),
       // String() explícito: si el control trae la cédula como número (borrador
@@ -3646,24 +4500,36 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
           // otra vez repetía el registro, el 400 por documento duplicado y toda
           // la cadena de modales de credenciales.
           const claveUsuario = `${String(g('numeroCedula')).trim()}|${(g('correo') || '').toUpperCase().trim()}`;
-          if (claveUsuario !== this.usuarioRegistradoPara) {
+          const esPrimeraVez = claveUsuario !== this.usuarioRegistradoPara;
+          if (esPrimeraVez) {
             this.usuarioRegistradoPara = claveUsuario;
             this.createUserInBackground(raw);
+            // Es el único momento en que se le puede entregar el usuario: acá se
+            // crea la cuenta. Sin temporizador — tiene que poder anotarlo.
+            const usuarioAcceso = this.usuarioDeAcceso(g('tipoDoc'), g('numeroCedula'));
+            const cedulaLimpia = String(g('numeroCedula')).replace(/\D/g, '');
+            Swal.fire({
+              icon: 'success',
+              title: 'Paso 1 guardado',
+              html: `<p style="text-align:left;margin:0;">Sus datos básicos se guardaron y ya tiene cuenta para ingresar al portal:</p>
+                     ${this.cajaCredenciales(usuarioAcceso, cedulaLimpia, (g('correo') || '').toLowerCase())}
+                     <p style="text-align:left;font-size:12px;color:#6b7280;margin:0;">Anótelos: los va a necesitar para consultar sus documentos y desprendibles.</p>`,
+              confirmButtonText: 'Anotado, continuar',
+              confirmButtonColor: '#111827',
+              width: 480,
+            });
+          } else {
+            // Ya pasó por acá con esta misma cédula+correo: volver a mostrar el
+            // modal grande de credenciales en cada "Siguiente" era ruido.
+            Swal.fire({
+              icon: 'success',
+              title: 'Paso 1 actualizado',
+              toast: true,
+              position: 'bottom-end',
+              timer: 2500,
+              showConfirmButton: false,
+            });
           }
-          // Es el único momento en que se le puede entregar el usuario: acá se
-          // crea la cuenta. Sin temporizador — tiene que poder anotarlo.
-          const usuarioAcceso = this.usuarioDeAcceso(g('tipoDoc'), g('numeroCedula'));
-          const cedulaLimpia = String(g('numeroCedula')).replace(/\D/g, '');
-          Swal.fire({
-            icon: 'success',
-            title: 'Paso 1 guardado',
-            html: `<p style="text-align:left;margin:0;">Sus datos básicos se guardaron y ya tiene cuenta para ingresar al portal:</p>
-                   ${this.cajaCredenciales(usuarioAcceso, cedulaLimpia, (g('correo') || '').toLowerCase())}
-                   <p style="text-align:left;font-size:12px;color:#6b7280;margin:0;">Anótelos: los va a necesitar para consultar sus documentos y desprendibles.</p>`,
-            confirmButtonText: 'Anotado, continuar',
-            confirmButtonColor: '#111827',
-            width: 480,
-          });
           this.stepper.next();
         },
         error: (err) => {
@@ -3757,7 +4623,9 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       apellidos,
       celular,
       estado_solicitudes: true,
-      rol: '136d38f8e3a04ca299a6e8b9105c1900',
+      // El `rol` no se manda: AuthService.register lo ignora y asigna SIEMPRE
+      // el rol de auto-registro (DEFAULT_SELF_REGISTER_ROLE). El UUID Django
+      // que viajaba acá era payload muerto.
     };
 
     this.http.post<any>(`${apiUrl}/gestion_admin/auth/register/`, registerPayload)
@@ -3841,64 +4709,33 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
             return;
           }
 
-          // Error 400: analizar QUÉ campo falló
-          const docErr = JSON.stringify(errBody.numero_de_documento || '').toLowerCase();
-          const emailErr = JSON.stringify(errBody.correo_electronico || '').toLowerCase();
-          const isDocDuplicate = docErr.includes('ya registrado') || docErr.includes('unique') || docErr.includes('already exists');
-          const isEmailDuplicate = emailErr.includes('ya registrado') || emailErr.includes('unique') || emailErr.includes('already exists');
-
-          // CASO 1: El documento ya existe → significa que es la MISMA persona intentando volver a registrarse. Actualizamos sus datos.
-          if (isDocDuplicate) {
-            console.log('[createUser] Documento duplicado → actualizar usuario existente');
-            this.updateExistingUserByDoc(apiUrl, numeroCedula, correo, password, raw, isEmailDuplicate);
+          // Backend Java: cuando el documento O el correo ya tienen cuenta,
+          // register responde un genérico anti-enumeración ("No se puede crear
+          // el usuario con esos datos") sin detalle por campo. Para quien se
+          // registra con SU propia cédula eso significa "usted ya tiene
+          // cuenta": se anexa el correo del formulario como credencial de
+          // acceso ADICIONAL (multi-correo por cédula) y se avisa según
+          // el resultado, con las credenciales a la vista.
+          const msgJava = String(errBody?.message ?? errBody?.reason ?? '').toLowerCase();
+          if (msgJava.includes('no se puede crear el usuario')) {
+            void this.manejarCuentaExistente(apiUrl, tipoDoc, numeroCedula, correo, password);
             return;
           }
 
-          // CASO 2: Solo el correo está duplicado (OTRA persona distinta lo tiene) → mostrar quién
-          if (isEmailDuplicate) {
-            console.log('[createUser] Correo duplicado por otra persona');
-            this.showEmailOwner(correo, numeroCedula);
-            return;
-          }
-
-          // CASO 3: Otro error de validación (password corto, formato inválido, etc.)
+          // Otro error de validación 400 (formato inválido, campo faltante…).
+          // Los "duplicados" ya no llegan acá: el backend Java responde el
+          // genérico anti-enumeración que trata la rama de arriba. Las ramas
+          // Django que había acá (analizar `numero_de_documento`/`correo_electronico`
+          // del body y saltar a actualizar el usuario o buscar al dueño del
+          // correo) dependían de endpoints que no existen en Java y eran
+          // inalcanzables con este backend.
           this.showUserCreationError(errBody, numeroCedula);
         }
       });
   }
 
-  /**
-   * Busca quién tiene el correo duplicado y le muestra al usuario.
-   * Usa el endpoint público validar-correo-cedula que no requiere auth.
-   */
-  /**
-   * Consulta al backend si el correo pertenece a otra cédula distinta a `cedulaActual`.
-   * Retorna { ownedByOther: true, info } si pertenece a otra persona, o null si no.
-   */
-  private async comprobarDuenoCorreo(correo: string, cedulaActual: string): Promise<{ ownedByOther: boolean; info: any } | null> {
-    try {
-      const check: any = await firstValueFrom(this.candidateS.validarCorreoCedula(correo, cedulaActual));
-      if (check?.duplicado_info) {
-        const info = check.duplicado_info;
-        const docOtro = String(info.documento || '').replace(/\D/g, '').trim();
-        const docActual = String(cedulaActual || '').replace(/\D/g, '').trim();
-        // Solo marcar como "de otra persona" si las cédulas son distintas
-        if (docOtro && docActual && docOtro !== docActual) {
-          return { ownedByOther: true, info };
-        }
-      }
-      // Fallback: si el backend solo dice 'correo_repetido' sin info, asumimos que es de otro
-      if (check?.correo_repetido && !check?.duplicado_info) {
-        return { ownedByOther: true, info: null };
-      }
-      return null;
-    } catch (e) {
-      console.warn('[comprobarDuenoCorreo] No se pudo validar:', e);
-      return null;
-    }
-  }
-
-  /** Muestra el modal del dueño del correo cuando YA tenemos la info del backend */
+  /** Muestra el modal del dueño del correo cuando YA tenemos la info del backend
+   *  (llega en `owner` dentro del error EMAIL_BELONGS_TO_OTHER_CEDULA del upsert). */
   private showEmailOwnerWithInfo(correoCrudo: string, cedulaActualCruda: string, info: any): void {
     // Nombre, documento y correo llegan del backend: se escapan antes de
     // inyectarlos en el `html` del modal.
@@ -3938,10 +4775,137 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
-  /** Consulta al backend y muestra al dueño del correo. NO actualiza nada. */
-  private async showEmailOwner(correo: string, cedulaActual: string): Promise<void> {
-    const ownerInfo = await this.comprobarDuenoCorreo(correo, cedulaActual);
-    this.showEmailOwnerWithInfo(correo, cedulaActual, ownerInfo?.info ?? null);
+  /**
+   * Anexa UN correo como credencial de acceso ADICIONAL de la cédula
+   * (multi-correo: corporativo + personal, cada uno con su propia contraseña).
+   * Endpoint público /gestion_admin/auth/agregar-credenciales/ (ms-auth-admin
+   * V42). El backend rechaza cuentas administrativas y correos de otra persona;
+   * los textos de `motivo` son contrato: acá se buscan "principal",
+   * "pertenece a otro", "no existe una cuenta" y "otro tipo de documento".
+   *
+   * Desde 2026-11-07 no escribe nada sin `codigo` (llega al correo PRINCIPAL de
+   * la cuenta): sin él responde `causa = CODIGO_REQUERIDO`. Ver
+   * `credencial-codigo.util.ts`.
+   */
+  private async agregarCorreoComoCredencial(
+    apiUrl: string,
+    tipoDoc: string,
+    cedula: string,
+    correo: string,
+    password: string,
+    etiqueta: string = 'PERSONAL',
+    codigo?: string,
+  ): Promise<ResultadoCredencial> {
+    const correoNorm = String(correo || '').trim().toLowerCase();
+    if (!correoNorm || !password) return { ok: false, rechazo: 'Datos incompletos.' };
+    try {
+      // El tipo viaja SIEMPRE: la identidad es el par (tipo, número) y el
+      // backend rechaza anexar a una cuenta cuyo tipo no coincida — (CC, 1234)
+      // y (PPT, 1234) son personas distintas que comparten dígitos.
+      const body: any = { numero_de_documento: cedula, tipo_documento: tipoDoc, credenciales: [{ correo: correoNorm, password, etiqueta }] };
+      // STRING siempre: como número se pierde el cero inicial ("012345" → 12345).
+      if (codigo) body.codigo = String(codigo);
+      const res: any = await firstValueFrom(this.http.post(`${apiUrl}/gestion_admin/auth/agregar-credenciales/`, body));
+      return leerAgregarCredenciales(res);
+    } catch (e: any) {
+      console.warn('[credencial] no se pudo anexar:', e?.status, e?.error);
+      const status = Number(e?.status ?? 0);
+      return { ok: false, red: !status || status >= 500 };
+    }
+  }
+
+  /** Pide el código que autoriza anexar `correo`; llega al correo PRINCIPAL de la cuenta. */
+  private async solicitarCodigoCredencial(apiUrl: string, tipoDoc: string, cedula: string, correo: string): Promise<SolicitudCodigo> {
+    try {
+      const res: any = await firstValueFrom(this.http.post(
+        `${apiUrl}/gestion_admin/auth/agregar-credenciales/codigo/`,
+        { numero_de_documento: cedula, tipo_documento: tipoDoc, correo: String(correo || '').trim().toLowerCase() }
+      ));
+      return leerSolicitudCodigo(res, 200);
+    } catch (e: any) {
+      // 429 (límite por IP) y 400 (correo mal formado) traen {motivo, mensaje} en el cuerpo.
+      console.warn('[credencial] no se pudo pedir el código:', e?.status, e?.error?.motivo);
+      return leerSolicitudCodigo(e?.error, Number(e?.status ?? 0));
+    }
+  }
+
+  /**
+   * El register dijo "cuenta existente" (genérico anti-enumeración). Se intenta
+   * anexar el correo del formulario como acceso adicional y se explica el
+   * resultado. Si el conflicto real era el CORREO de otra persona (la cédula no
+   * tiene cuenta, o el correo pertenece a otro), se pide cambiarlo.
+   */
+  private async manejarCuentaExistente(apiUrl: string, tipoDoc: string, cedula: string, correo: string, password: string): Promise<void> {
+    const usuarioAcceso = this.usuarioDeAcceso(tipoDoc, cedula);
+    const correoLower = (correo || '').toLowerCase();
+    let cred = await this.agregarCorreoComoCredencial(apiUrl, tipoDoc, cedula, correoLower, password);
+
+    // Las validaciones que no escriben ("principal", "pertenece a otro"…) salen
+    // igual con o sin código; si todo cuadra y solo falta probar que la cuenta es
+    // suya, se le ofrece el código al correo registrado y se reintenta con él.
+    if (!cred.ok && cred.causa === 'CODIGO_REQUERIDO') {
+      cred = await anexarConCodigo(pasosCodigoConSwal({
+        correo: correoLower,
+        titulo: 'Su cuenta ya existe',
+        intro: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b> y su documento ya tiene una cuenta de acceso.</p>`,
+        pedirCodigo: () => this.solicitarCodigoCredencial(apiUrl, tipoDoc, cedula, correoLower),
+        agregarConCodigo: (codigo) => this.agregarCorreoComoCredencial(apiUrl, tipoDoc, cedula, correoLower, password, 'PERSONAL', codigo),
+      }));
+    }
+
+    if (!cred.ok && /otro tipo de documento/i.test(cred.rechazo || '')) {
+      // El número existe pero con OTRO tipo de documento: es la cuenta de OTRA
+      // persona que comparte dígitos (una CC y un PPT). No se muestran
+      // credenciales (serían las del dueño) ni se dice "su cuenta ya existe".
+      Swal.fire({
+        icon: 'warning',
+        title: 'Documento registrado con otro tipo',
+        html: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b>.</p>
+               <p style="text-align:left;">Pero el número <b>${this.esc(cedula)}</b> ya está registrado en el sistema con <b>otro tipo de documento</b>, así que no pudimos crearle una cuenta de acceso automáticamente.</p>
+               <p style="text-align:left;">Verifique que eligió bien su <b>tipo de documento</b> al inicio. Si el tipo es correcto, comuníquese con la oficina con su documento para que le habiliten el acceso.</p>`,
+        confirmButtonText: 'Entendido',
+        confirmButtonColor: '#111827',
+        width: 540
+      });
+      return;
+    }
+
+    if (!cred.ok && /pertenece a otro|no existe una cuenta/i.test(cred.rechazo || '')) {
+      // "no existe una cuenta" = la cédula NO tiene usuario, así que lo que
+      // chocó en el register fue el correo (es de otra persona).
+      this.showEmailOwnerWithInfo(correo, cedula, null);
+      return;
+    }
+
+    // El correo del formulario solo sirve para entrar si quedó agregado o si ya
+    // era el principal: en cualquier otro caso la caja NO lo ofrece (antes decía
+    // "También puede entrar con su correo X" aunque el backend lo hubiera rechazado).
+    const yaEsPrincipal = !cred.ok && /principal/i.test(cred.rechazo || '');
+    const correoQueSirve = cred.ok || yaEsPrincipal ? correoLower : undefined;
+    const registrado = cred.correoRegistrado
+      ? ` Puede seguir entrando con su correo registrado <b>${this.esc(cred.correoRegistrado)}</b>.`
+      : '';
+    const detalleCorreo = cred.ok
+      ? `<p style="text-align:left;">Además, agregamos <b>${this.esc(correoLower)}</b> como correo de acceso adicional: puede ingresar con cualquiera de sus correos, cada uno con su propia contraseña.</p>`
+      : yaEsPrincipal
+        ? `<p style="text-align:left;">Ese correo ya es su acceso: ingrese con él y su número de documento.</p>`
+        : cred.sinVerificar
+          ? `<p style="text-align:left;">No agregamos <b>${this.esc(correoLower)}</b> como correo de acceso.${registrado}</p>
+             ${cred.aviso ? `<p style="text-align:left;color:#b45309;">${this.esc(cred.aviso)}</p>` : ''}`
+          : '';
+
+    Swal.fire({
+      icon: 'info',
+      title: 'Su cuenta ya existe',
+      html: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b>.</p>
+             <p style="text-align:left;">Su documento (o su correo) <b>ya tiene una cuenta de acceso</b> en el portal, así que no fue necesario crear una nueva.</p>
+             ${detalleCorreo}
+             ${this.cajaCredenciales(usuarioAcceso, cedula, correoQueSirve)}
+             <p style="text-align:left;font-size:13px;color:#6b7280;">Si no puede ingresar con estos datos, comuníquese con la oficina con su cédula: <b>${this.esc(cedula)}</b>.</p>`,
+      confirmButtonText: 'Entendido',
+      confirmButtonColor: '#111827',
+      width: 520
+    });
   }
 
   /** Muestra al usuario final los errores específicos al crear su cuenta de acceso */
@@ -4020,334 +4984,6 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       confirmButtonColor: '#111827',
       width: 520
     });
-  }
-
-  /**
-   * Agrega un correo + password como credencial PERSONAL del usuario existente.
-   * No toca su correo principal ni su rol. La persona podrá iniciar sesión
-   * con cualquiera de sus correos (cada uno con su propia contraseña).
-   */
-  private async agregarCredencialPersonal(
-    apiUrl: string,
-    correo: string,
-    password: string,
-    cedula: string,
-  ): Promise<void> {
-    const cred = await this.agregarCorreoComoCredencial(apiUrl, cedula, correo, password, 'PERSONAL');
-    if (cred.ok) {
-      Swal.fire({
-        icon: 'success',
-        title: 'Correo personal agregado',
-        html: `<p style="text-align:left;">Listo. Ahora puede ingresar al portal operativo con:</p>
-               <p style="text-align:left;background:#f5f5f5;padding:10px;border-radius:6px;margin:10px 0;">
-                 <b>Correo:</b> ${correo}<br>
-                 <b>Contraseña:</b> ${cedula}
-               </p>
-               <p style="text-align:left;">Su cuenta corporativa <b>queda intacta</b>: sigue ingresando con su correo corporativo y su contraseña habitual.</p>`,
-        confirmButtonText: 'Entendido',
-        confirmButtonColor: '#111827',
-        width: 560,
-      });
-      return;
-    }
-    const rechazo = cred.rechazo || '';
-    const msg = /pertenece a otro/i.test(rechazo)
-      ? 'Ese correo ya pertenece a otro usuario. Use un correo distinto.'
-      : /principal/i.test(rechazo)
-        ? 'Ese ya es su correo de acceso: puede ingresar con él usando su cédula.'
-        : (rechazo || 'No pudimos agregar el correo personal. Sus datos del formulario sí se guardaron.');
-    Swal.fire({
-      icon: 'warning',
-      title: 'No se pudo agregar el correo personal',
-      html: `<p style="text-align:left;">${this.esc(msg)}</p>
-             <p style="text-align:left;">Su cuenta corporativa <b>no fue modificada</b>. Si necesita acceso operativo, comuníquese con la oficina con su cédula: <b>${cedula}</b>.</p>`,
-      confirmButtonText: 'Entendido',
-      confirmButtonColor: '#111827',
-      width: 520
-    });
-  }
-
-  /**
-   * El documento ya existe en BD. Política multi-correo por cédula:
-   *  - Si el correo del formulario ES distinto al correo principal ya guardado,
-   *    NO lo sobrescribimos: lo ANEXAMOS como credencial de acceso adicional, de
-   *    modo que la cédula acumule X correos (cada uno login propio).
-   *  - Si es el MISMO correo (o la cuenta aún no tenía), refrescamos los datos.
-   *  - Si el correo pertenece a OTRA cédula, se avisa y no se toca nada.
-   */
-  private async updateExistingUserByDoc(apiUrl: string, cedula: string, correo: string, password: string, raw: any, emailAlsoDuplicate: boolean): Promise<void> {
-    const g = (k: string) => (raw[k] || '');
-    const upper = (v: string) => String(v || '').toUpperCase().trim();
-
-    // Sólo datos de perfil. El correo/clave principal se decide más abajo según
-    // si el correo del formulario coincide o no con el principal ya existente.
-    const patchPayload: any = {
-      nombres: [upper(g('pNombre')), upper(g('sNombre'))].filter(Boolean).join(' ').substring(0, 64),
-      apellidos: [upper(g('pApellido')), upper(g('sApellido'))].filter(Boolean).join(' ').substring(0, 64),
-    };
-    if (g('numCelular')) patchPayload.celular = g('numCelular');
-
-    // Verificar SIEMPRE si el correo pertenece a otra cédula antes de tocar nada.
-    // Si es de otra persona -> mostrar dueño y NO actualizar.
-    const ownerInfo = await this.comprobarDuenoCorreo(correo, cedula);
-    if (ownerInfo?.ownedByOther) {
-      this.showEmailOwnerWithInfo(correo, cedula, ownerInfo.info);
-      return;
-    }
-
-    try {
-      // Buscar el usuario existente por cédula
-      const cleanCedula = String(cedula).replace(/\D/g, '').trim();
-      let userToUpdate: any = null;
-      let authBlocked = false;
-      let networkProblem = false;
-
-      for (const doc of [cleanCedula, cedula]) {
-        if (userToUpdate || !doc) continue;
-        try {
-          const resp = await firstValueFrom(this.http.get<any>(`${apiUrl}/gestion_admin/usuarios/?numero_de_documento=${doc}`));
-          const list = Array.isArray(resp) ? resp : (resp?.results ?? []);
-          if (list.length > 0) userToUpdate = list[0];
-        } catch (e: any) {
-          if (e?.status === 401 || e?.status === 403) {
-            authBlocked = true;
-            break;
-          }
-          if (e?.status === 0) {
-            networkProblem = true;
-            break;
-          }
-        }
-      }
-
-      // Caso: existe usuario con esa cédula pero no tenemos permisos para verlo
-      // (el candidato no está logueado, lo cual es normal en este flujo público).
-      // No podemos leer/editar la cuenta, PERO sí podemos anexar el correo como
-      // credencial de acceso por cédula (endpoint público): así la cédula acumula
-      // varios correos de login sin pisar el principal existente.
-      if (authBlocked) {
-        console.warn('[updateUser] Sin sesión: anexando correo como credencial pública.');
-        const cred = await this.agregarCorreoComoCredencial(apiUrl, cedula, correo, password, 'PERSONAL');
-        if (cred.ok) {
-          Swal.fire({
-            icon: 'success',
-            title: 'Correo de acceso agregado',
-            html: `<p style="text-align:left;">Ya existía una cuenta con la cédula <b>${this.esc(cedula)}</b>. Agregamos este correo como acceso adicional.</p>
-                   ${this.cajaCredenciales(this.usuarioDeAcceso(raw?.tipoDoc, cedula), String(cedula).replace(/\D/g, ''), correo)}
-                   <p style="font-size:12px;color:#666;text-align:left;">Sus otros correos registrados siguen funcionando igual.</p>`,
-            confirmButtonText: 'Entendido',
-            confirmButtonColor: '#111827',
-            width: 540
-          });
-        } else if (/principal/i.test(cred.rechazo || '')) {
-          // Ese correo ya es el principal de la cédula: la persona ya puede entrar con él.
-          Swal.fire({
-            icon: 'info',
-            title: 'Usted ya tiene una cuenta registrada',
-            html: `<p style="text-align:left;">Ya existe una cuenta con la cédula <b>${cedula}</b> y ese correo ya es su acceso.</p>
-                   <p style="text-align:left;">Sus datos del formulario <b>se guardaron correctamente</b>. Ingrese con <b>${correo}</b> y su número de cédula.</p>
-                   <p style="text-align:left;">Si no recuerda su contraseña, comuníquese con la oficina con su cédula: <b>${cedula}</b>.</p>`,
-            confirmButtonText: 'Entendido',
-            confirmButtonColor: '#111827',
-            width: 520
-          });
-        } else {
-          Swal.fire({
-            icon: 'info',
-            title: 'Usted ya tiene una cuenta registrada',
-            html: `<p style="text-align:left;">Ya existe una cuenta con la cédula <b>${cedula}</b>.</p>
-                   <p style="text-align:left;">Sus datos del formulario <b>se guardaron correctamente</b>.</p>
-                   ${cred.rechazo ? `<p style="text-align:left;color:#b45309;">${this.esc(cred.rechazo)}</p>` : ''}
-                   <p style="text-align:left;">Si tiene problemas para ingresar, comuníquese con la oficina con su cédula: <b>${this.esc(cedula)}</b>.</p>`,
-            confirmButtonText: 'Entendido',
-            confirmButtonColor: '#111827',
-            width: 520
-          });
-        }
-        return;
-      }
-
-      if (networkProblem) {
-        Swal.fire({
-          icon: 'warning',
-          title: 'Sin conexión con el servidor',
-          html: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron</b>.</p>
-                 <p style="text-align:left;">No pudimos actualizar su cuenta de acceso porque se perdió la conexión a internet.</p>
-                 <p style="text-align:left;">Si al terminar el formulario todavía tiene problemas para ingresar, comuníquese con la oficina con su cédula: <b>${cedula}</b>.</p>`,
-          confirmButtonText: 'Entendido',
-          confirmButtonColor: '#111827',
-          width: 520
-        });
-        return;
-      }
-
-      // ── GUARD DE ROL ──────────────────────────────────────────────
-      // El formulario es para OPERARIOS. Si la cédula pertenece a un usuario
-      // con rol distinto (gerencia, coordinacion, jefatura, etc.) NO debemos
-      // sobreescribir su cuenta. En lugar de bloquear seco, ofrecemos agregar
-      // el correo del formulario como credencial PERSONAL adicional — la
-      // cuenta corporativa queda intacta y la persona gana un correo personal
-      // con su propia contraseña para el portal operativo.
-      if (userToUpdate) {
-        const rolNombre = this.esc(String(userToUpdate?.rol?.nombre ?? '').trim().toUpperCase());
-        if (rolNombre && rolNombre !== 'OPERARIO') {
-          console.warn('[updateUser] cédula con rol', rolNombre, '— ofreciendo credencial adicional');
-          const correoCorporativo = this.esc(String(userToUpdate?.correo_electronico || '').trim());
-          const result = await Swal.fire({
-            icon: 'info',
-            title: 'Esta cédula tiene una cuenta administrativa',
-            html: `<p style="text-align:left;">La cédula <b>${cedula}</b> ya existe como usuario con rol <b>${rolNombre}</b>${correoCorporativo ? ` y correo corporativo <b>${correoCorporativo}</b>` : ''}.</p>
-                   <p style="text-align:left;">No podemos modificar su cuenta corporativa. Pero podemos <b>agregar el correo personal</b> <b>${correo}</b> a su perfil, con la cédula como contraseña, para que ingrese al portal operativo sin afectar su cuenta corporativa.</p>`,
-            showCancelButton: true,
-            confirmButtonText: 'Sí, agregar correo personal',
-            cancelButtonText: 'No, solo guardar el formulario',
-            confirmButtonColor: '#111827',
-            width: 560
-          });
-          if (result.isConfirmed) {
-            await this.agregarCredencialPersonal(apiUrl, correo, password, cedula);
-          } else {
-            Swal.fire({
-              icon: 'success',
-              title: 'Formulario guardado',
-              html: `<p style="text-align:left;">Sus datos del formulario <b>se guardaron correctamente</b>. Su cuenta corporativa queda como estaba.</p>`,
-              confirmButtonText: 'Entendido',
-              confirmButtonColor: '#111827',
-              width: 520
-            });
-          }
-          return;
-        }
-      }
-
-      if (!userToUpdate) {
-        console.warn('[updateUser] El backend dijo que la cédula ya estaba, pero no la encontramos.');
-        Swal.fire({
-          icon: 'warning',
-          title: 'Su cuenta necesita revisión',
-          html: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b>.</p>
-                 <p style="text-align:left;">Pero hubo un problema actualizando su cuenta de acceso.</p>
-                 <p style="text-align:left;">Comuníquese con la oficina con su cédula: <b>${cedula}</b>.</p>`,
-          confirmButtonText: 'Entendido',
-          confirmButtonColor: '#111827',
-          width: 520
-        });
-        return;
-      }
-
-      // ¿El correo del formulario es DISTINTO al correo principal ya guardado?
-      // Si difiere, NO lo sobrescribimos: lo anexamos como acceso adicional, así
-      // la cédula acumula varios correos. Si coincide, refrescamos principal+clave.
-      // OJO: estos dos se usan para comparar y para ENVIAR al backend, así que
-      // se guardan crudos. El escape se aplica solo al pintarlos (`escExist` /
-      // `escNuevo`); escapar el valor real corrompería el correo enviado.
-      const correoExistente = String(userToUpdate?.correo_electronico || '').trim().toUpperCase();
-      const correoNuevo = String(correo || '').trim().toUpperCase();
-      const escExist = this.esc(correoExistente);
-      const escNuevo = this.esc(correoNuevo);
-      const emailsDifieren = !!correoNuevo && !!correoExistente && correoNuevo !== correoExistente;
-      if (!emailsDifieren) {
-        patchPayload.correo_electronico = correo;
-        patchPayload.password = password;
-      }
-
-      // Intentamos actualizar la cuenta existente
-      try {
-        await firstValueFrom(this.http.patch(`${apiUrl}/gestion_admin/usuarios/${userToUpdate.id}/`, patchPayload));
-        console.log('[updateUser] Usuario actualizado OK:', userToUpdate.id);
-
-        if (emailsDifieren) {
-          // Anexar el nuevo correo como credencial de acceso adicional (no pisa el principal).
-          const cred = await this.agregarCorreoComoCredencial(apiUrl, cedula, correoNuevo, password, 'PERSONAL');
-          if (cred.ok) {
-            Swal.fire({
-              icon: 'success',
-              title: 'Correo de acceso agregado',
-              html: `<p style="text-align:left;">La cédula <b>${this.esc(cedula)}</b> ya tenía el correo <b>${escExist}</b>. Agregamos <b>${escNuevo}</b> como acceso adicional.</p>
-                     <p style="text-align:left;">Puede ingresar con <b>cualquiera</b> de sus correos usando su número de cédula como contraseña.</p>`,
-              confirmButtonText: 'Entendido',
-              confirmButtonColor: '#111827',
-              width: 560,
-              timer: 7000,
-              timerProgressBar: true
-            });
-          } else {
-            Swal.fire({
-              icon: 'warning',
-              title: 'No se pudo agregar el correo adicional',
-              html: `<p style="text-align:left;">Actualizamos sus datos, pero no pudimos agregar <b>${escNuevo}</b> como acceso.</p>
-                     ${cred.rechazo ? `<p style="text-align:left;color:#b45309;">${this.esc(cred.rechazo)}</p>` : ''}
-                     <p style="text-align:left;">Su correo <b>${escExist}</b> sigue funcionando. Si necesita ayuda, comuníquese con la oficina con su cédula: <b>${this.esc(cedula)}</b>.</p>`,
-              confirmButtonText: 'Entendido',
-              confirmButtonColor: '#111827',
-              width: 540
-            });
-          }
-        } else {
-          Swal.fire({
-            icon: 'success',
-            title: 'Su cuenta fue actualizada',
-            html: `<p style="text-align:left;">Ya teníamos registrada la cédula <b>${this.esc(cedula)}</b>.</p>
-                   <p style="text-align:left;">Actualizamos sus datos de acceso con la información más reciente.</p>
-                   ${this.cajaCredenciales(this.usuarioDeAcceso(raw?.tipoDoc, cedula), String(cedula).replace(/\D/g, ''), correo)}`,
-            confirmButtonText: 'Entendido',
-            confirmButtonColor: '#111827',
-            width: 520,
-            timer: 6000,
-            timerProgressBar: true
-          });
-        }
-      } catch (patchErr: any) {
-        const patchStatus = patchErr?.status;
-        const patchBody = patchErr?.error;
-        const patchEmailErr = JSON.stringify(patchBody?.correo_electronico || '').toLowerCase();
-
-        // El correo pertenece a OTRA persona distinta → ya lo detectamos al principio normalmente,
-        // pero puede ocurrir si se creó entre medias. Avisar.
-        if (patchEmailErr.includes('ya registrado') || patchEmailErr.includes('unique')) {
-          this.showEmailOwner(correo, cedula);
-          return;
-        }
-
-        if (patchStatus === 401 || patchStatus === 403) {
-          Swal.fire({
-            icon: 'info',
-            title: 'Usted ya tiene una cuenta registrada',
-            html: `<p style="text-align:left;">Ya existe una cuenta con la cédula <b>${cedula}</b>.</p>
-                   <p style="text-align:left;">Sus datos del formulario <b>se guardaron correctamente</b>.</p>
-                   <p style="text-align:left;">Si no recuerda su contraseña, comuníquese con la oficina con su cédula: <b>${cedula}</b>.</p>`,
-            confirmButtonText: 'Entendido',
-            confirmButtonColor: '#111827',
-            width: 520
-          });
-          return;
-        }
-
-        console.error('[updateUser] PATCH falló:', patchBody);
-        Swal.fire({
-          icon: 'warning',
-          title: 'Su cuenta no pudo actualizarse',
-          html: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b>.</p>
-                 <p style="text-align:left;">Pero no pudimos actualizar su cuenta de acceso en este momento.</p>
-                 <p style="text-align:left;">Comuníquese con la oficina con su cédula: <b>${cedula}</b>.</p>`,
-          confirmButtonText: 'Entendido',
-          confirmButtonColor: '#111827',
-          width: 520
-        });
-      }
-    } catch (err: any) {
-      console.error('[updateUser] Error general:', err);
-      Swal.fire({
-        icon: 'warning',
-        title: 'Problema con su cuenta de acceso',
-        html: `<p style="text-align:left;">Sus datos del formulario <b>sí se guardaron correctamente</b>.</p>
-               <p style="text-align:left;">Ocurrió un problema inesperado con su cuenta de acceso.</p>
-               <p style="text-align:left;">Comuníquese con la oficina con su cédula: <b>${cedula}</b>.</p>`,
-        confirmButtonText: 'Entendido',
-        confirmButtonColor: '#111827',
-        width: 520
-      });
-    }
   }
 
 
@@ -4478,28 +5114,31 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       // Las CUATRO referencias tienen que ser cuatro personas distintas. Antes
       // solo se comparaba personal 1 vs 2 y familiar 1 vs 2, así que repetir la
       // misma persona como referencia personal Y familiar pasaba sin más.
+      // RF-040: el nombre de la referencia ahora vive en componentes; la clave del
+      // duplicado se arma con primer nombre + primer apellido y se marca en el primer nombre.
       const refs = [
-        { nombre: 'nombreReferenciaPersonal1', telefono: 'telefonoReferencia1' },
-        { nombre: 'nombreReferenciaPersonal2', telefono: 'telefonoReferencia2' },
-        { nombre: 'nombreReferenciaFamiliar1', telefono: 'telefonoReferenciaFamiliar1' },
-        { nombre: 'nombreReferenciaFamiliar2', telefono: 'telefonoReferenciaFamiliar2' },
+        { pn: 'refPersonal1PrimerNombre', pa: 'refPersonal1PrimerApellido', telefono: 'telefonoReferencia1' },
+        { pn: 'refPersonal2PrimerNombre', pa: 'refPersonal2PrimerApellido', telefono: 'telefonoReferencia2' },
+        { pn: 'refFamiliar1PrimerNombre', pa: 'refFamiliar1PrimerApellido', telefono: 'telefonoReferenciaFamiliar1' },
+        { pn: 'refFamiliar2PrimerNombre', pa: 'refFamiliar2PrimerApellido', telefono: 'telefonoReferenciaFamiliar2' },
       ];
+      const claveRef = (r: any) => clave(`${v[r.pn] ?? ''} ${v[r.pa] ?? ''}`);
 
       // Un teléfono de referencia tampoco puede ser el del propio candidato.
       const propios = new Set([clave(v.numCelular, true), clave(v.numWha, true)].filter(Boolean));
 
       for (let i = 0; i < refs.length; i++) {
-        const nom = clave(v[refs[i].nombre]);
+        const nom = claveRef(refs[i]);
         const tel = clave(v[refs[i].telefono], true);
 
         // Se compara solo contra las anteriores: el error se marca en la
         // segunda aparición, que es la que el usuario debe corregir.
-        const nomRepetido = !!nom && refs.slice(0, i).some(r => clave(v[r.nombre]) === nom);
+        const nomRepetido = !!nom && refs.slice(0, i).some(r => claveRef(r) === nom);
         const telRepetido = !!tel && (
           propios.has(tel) || refs.slice(0, i).some(r => clave(v[r.telefono], true) === tel)
         );
 
-        marcar(g.get(refs[i].nombre), 'duplicateReferenceName', nomRepetido);
+        marcar(g.get(refs[i].pn), 'duplicateReferenceName', nomRepetido);
         marcar(g.get(refs[i].telefono), 'duplicateReferencePhone', telRepetido);
       }
 
@@ -4538,7 +5177,7 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       ciudad: 'Ciudad de Residencia',
       tiempoResidenciaZona: 'Cuanto tiempo lleva viviendo en la zona',
       conQuienViveChecks: '¿Con quién vive?',
-      escolaridad: 'Nivel de Escolaridad',
+      escolaridad: 'Grado(s) de escolaridad',
       expectativasVidaChecks: '¿Cómo se proyecta?',
       rh: 'Tipo de Sangre (RH)',
       lateralidad: 'Mano Dominante',
@@ -4549,9 +5188,19 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       lugarAnteriorResidencia: 'Lugar Anterior de Residencia',
       razonCambioResidencia: 'Razón de Cambio de Residencia',
       familiarEmergencia: 'Contacto de Emergencia (Nombre)',
+      emergenciaPrimerNombre: 'Primer nombre del Contacto',
+      emergenciaSegundoNombre: 'Segundo nombre del Contacto',
+      emergenciaPrimerApellido: 'Primer apellido del Contacto',
+      emergenciaSegundoApellido: 'Segundo apellido del Contacto',
+      departamentoEmergencia: 'Departamento del Contacto',
+      municipioEmergencia: 'Municipio del Contacto',
+      departamentoResidenciaAnterior: 'Departamento anterior',
+      municipioResidenciaAnterior: 'Municipio anterior',
+      barrioResidenciaAnterior: 'Barrio anterior',
+      direccionResidenciaAnterior: 'Dirección de residencia anterior',
       parentescoFamiliarEmergencia: 'Parentesco del Contacto',
       telefonoFamiliarEmergencia: 'Teléfono del Contacto',
-      direccionFamiliarEmergencia: 'Dirección del Contacto',
+      direccionFamiliarEmergencia: 'Dirección de residencia del Contacto',
       estudiaActualmente: '¿Estudia Actualmente?',
       nombresConyuge: 'Nombres del Cónyuge',
       apellidosConyuge: 'Apellidos del Cónyuge',
@@ -4572,8 +5221,10 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       telefonoMadre: 'Teléfono de la Madre',
       nombreReferenciaPersonal1: 'Referencia Personal 1 (Nombre)',
       telefonoReferencia1: 'Referencia Personal 1 (Teléfono)',
+      parentescoReferenciaPersonal1: 'Referencia Personal 1 (Parentesco)',
       nombreReferenciaPersonal2: 'Referencia Personal 2 (Nombre)',
       telefonoReferencia2: 'Referencia Personal 2 (Teléfono)',
+      parentescoReferenciaPersonal2: 'Referencia Personal 2 (Parentesco)',
       nombreReferenciaFamiliar1: 'Referencia Familiar 1 (Nombre)',
       telefonoReferenciaFamiliar1: 'Referencia Familiar 1 (Teléfono)',
       parentescoReferenciaFamiliar1: 'Referencia Familiar 1 (Parentesco)',
@@ -4597,6 +5248,8 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       anoFinalizacion: 'Fecha de Finalización de Estudios',
       tituloObtenido: 'Título Obtenido',
       estudiosExtrasSelect: 'Otros Estudios',
+      nivelEducacionSuperior: 'Nivel de educación superior',
+      carreraEstudio: 'Carrera / estudio',
       ocupacionConyuge: 'Ocupación del Cónyuge',
       ocupacionPadre: 'Ocupación del Padre',
       ocupacionMadre: 'Ocupación de la Madre',
@@ -4610,11 +5263,18 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       ocupacionReferenciaFamiliar2: 'Referencia Familiar 2 (Ocupación)',
       direccionReferenciaFamiliar1: 'Referencia Familiar 1 (Dirección)',
       direccionReferenciaFamiliar2: 'Referencia Familiar 2 (Dirección)',
-      nombreEmpresa1: 'Empresa donde Trabajó',
+      nombreEmpresa1: 'Nombre de la Empresa',
+      departamentoEmpresa1: 'Departamento de la Empresa',
+      municipioEmpresa1: 'Municipio de la Empresa',
+      barrioEmpresa1: 'Barrio de la Empresa',
       telefonosEmpresa1: 'Teléfono de la Empresa',
       direccionEmpresa1: 'Dirección de la Empresa',
       nombreJefe1: 'Jefe Inmediato',
-      cargoEmpresa1: 'Cargo Desempeñado',
+      jefePrimerNombre1: 'Primer nombre del Jefe Inmediato',
+      jefePrimerApellido1: 'Primer apellido del Jefe Inmediato',
+      cargoJefe1: 'Cargo del Jefe Inmediato',
+      telefonoJefe1: 'Teléfono del Jefe / Referencia',
+      cargoEmpresa1: 'Cargo Desempeñado por el Candidato',
       areaExperiencia: 'Áreas de Experiencia',
       fechaRetiro1: 'Fecha de Retiro',
       tiempoExperiencia: 'Tiempo de Experiencia',
@@ -4623,6 +5283,38 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
       cuidadorHijos: '¿Quién cuida a los hijos?',
       hijos: 'Datos de los Hijos',
       hojaDeVida: 'Hoja de Vida (PDF)',
+      // RF-040: nombres estructurados de padre/madre/referencias.
+      padrePrimerNombre: 'Primer nombre del Padre',
+      padreSegundoNombre: 'Segundo nombre del Padre',
+      padrePrimerApellido: 'Primer apellido del Padre',
+      padreSegundoApellido: 'Segundo apellido del Padre',
+      madrePrimerNombre: 'Primer nombre de la Madre',
+      madreSegundoNombre: 'Segundo nombre de la Madre',
+      madrePrimerApellido: 'Primer apellido de la Madre',
+      madreSegundoApellido: 'Segundo apellido de la Madre',
+      refPersonal1PrimerNombre: 'Referencia Personal 1 (Primer nombre)',
+      refPersonal1PrimerApellido: 'Referencia Personal 1 (Primer apellido)',
+      refPersonal2PrimerNombre: 'Referencia Personal 2 (Primer nombre)',
+      refPersonal2PrimerApellido: 'Referencia Personal 2 (Primer apellido)',
+      refFamiliar1PrimerNombre: 'Referencia Familiar 1 (Primer nombre)',
+      refFamiliar1PrimerApellido: 'Referencia Familiar 1 (Primer apellido)',
+      refFamiliar2PrimerNombre: 'Referencia Familiar 2 (Primer nombre)',
+      refFamiliar2PrimerApellido: 'Referencia Familiar 2 (Primer apellido)',
+      // RF-036 (familia): territorio de las direcciones del paso Familia.
+      departamentoConyuge: 'Departamento del Cónyuge',
+      municipioConyuge: 'Municipio del Cónyuge',
+      departamentoPadre: 'Departamento del Padre',
+      municipioPadre: 'Municipio del Padre',
+      departamentoMadre: 'Departamento de la Madre',
+      municipioMadre: 'Municipio de la Madre',
+      departamentoRefPersonal1: 'Referencia Personal 1 (Departamento)',
+      municipioRefPersonal1: 'Referencia Personal 1 (Municipio)',
+      departamentoRefPersonal2: 'Referencia Personal 2 (Departamento)',
+      municipioRefPersonal2: 'Referencia Personal 2 (Municipio)',
+      departamentoRefFamiliar1: 'Referencia Familiar 1 (Departamento)',
+      municipioRefFamiliar1: 'Referencia Familiar 1 (Municipio)',
+      departamentoRefFamiliar2: 'Referencia Familiar 2 (Departamento)',
+      municipioRefFamiliar2: 'Referencia Familiar 2 (Municipio)',
     };
     return map[key] || key;
   }
@@ -4630,6 +5322,20 @@ export class FormsTestContratation implements OnInit, AfterViewInit, OnDestroy {
   // Public accessor for Hijos FormArray
   get hijosFormArray(): FormArray {
     return this.formHojaDeVida2.get('hijos') as FormArray;
+  }
+
+  /**
+   * RF-037: etiqueta legible del grado de escolaridad ya elegido en el pre-registro.
+   * Se muestra readonly en el detalle académico para no volver a pedir el mismo nivel;
+   * si el usuario vuelve atrás y cambia el grado, esta etiqueta se recalcula sola.
+   */
+  get escolaridadSeleccionadaLabel(): string {
+    const code = String(this.formHojaDeVida2?.get('escolaridad')?.value || '').trim();
+    if (!code) return '';
+    const opt = this.listaEscolaridadOpts.find(o => o.codigo === code);
+    const sup = String(this.formHojaDeVida2?.get('nivelEducacionSuperior')?.value || '').trim();
+    const base = opt?.label || code;
+    return code === 'OTROS' && sup ? `${base} — ${sup}` : base;
   }
 
 

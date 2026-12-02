@@ -1,4 +1,6 @@
-import {  Component , ChangeDetectionStrategy } from '@angular/core';
+import {  Component , ChangeDetectionStrategy, ChangeDetectorRef, inject } from '@angular/core';
+import { OficinasSeleccionService } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.service';
+import { OpcionesOficina } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.util';
 import { SharedModule } from '../../../../../../shared/shared-module';
 import { FormArray, FormBuilder, FormControl, FormGroup, FormsModule, Validators } from '@angular/forms';
 import { DateAdapter, MAT_DATE_LOCALE, MAT_DATE_FORMATS } from '@angular/material/core';
@@ -11,6 +13,7 @@ import { DocumentManagementS } from '../../../../../../shared/services/document-
 import { CandidateS } from '../../../../../../shared/services/candidate-s/candidate-s';
 import { PoliciesModal } from '../../components/policies-modal/policies-modal';
 import { ActivatedRoute } from '@angular/router';
+import { ParametrizacionS } from '../../services/parametrizacion/parametrizacion-s';
 
 export const MY_DATE_FORMATS = {
   parse: {
@@ -58,6 +61,12 @@ export class FormVacancies {
   mostrarFormulario: boolean = false;
 
   numeroCedula!: any;
+  /** Segundo factor de la búsqueda pública (ver buscarCedula). */
+  tipoDocBusqueda = 'CC';
+  fechaExpedicionBusqueda = '';
+  tiposDoc: { codigo: string; descripcion: string }[] = [
+    { codigo: 'CC', descripcion: 'Cédula de Ciudadanía (CC)' },
+  ];
 
   archivos: any = [];
   mostrarCamposAdicionales: boolean = false; // Controla la visibilidad de los campos adicionales
@@ -86,6 +95,8 @@ export class FormVacancies {
     private dialog: MatDialog,
     private gestionDocumentosService: DocumentManagementS,
     private candidateS: CandidateS,
+    private parametrizacionS: ParametrizacionS,
+    private cdr: ChangeDetectorRef,
     private route: ActivatedRoute
   ) {
 
@@ -266,7 +277,12 @@ export class FormVacancies {
       numHijosDependientes: new FormControl('', [
         Validators.required,
         Validators.min(0),
-        Validators.max(5),
+        // El tope era 5 y dejaba fuera a gente real: en producción hay 38 candidatos con
+        // más de 5 hijos y el máximo es 15. Con el tope viejo, escribir 8 volvía el control
+        // inválido Y ocultaba la sección, así que no había forma de ver ni corregir nada.
+        // El 20 que queda NO es una regla de negocio: es un tope de cordura para que un
+        // dedazo (999) no construya cientos de FormGroup y congele la pestaña.
+        Validators.max(20),
       ]),
       cuidadorHijos: new FormControl('',),
       hijos: this.fb.array([]),
@@ -317,9 +333,9 @@ export class FormVacancies {
       hermanos: this.fb.array([]), // Array para almacenar la información de los hermanos
 
 
-      direccionReferenciaPersonal1: new FormControl('', Validators.required),
-      direccionReferenciaPersonal2: new FormControl('', Validators.required),
-      direccionReferenciaFamiliar1: new FormControl('', Validators.required),
+      direccionReferenciaPersonal1: new FormControl(''),   // opcional (2026-11-04)
+      direccionReferenciaPersonal2: new FormControl(''),   // opcional (2026-11-04)
+      direccionReferenciaFamiliar1: new FormControl(''),   // opcional (2026-11-04)
 
     }), { validators: this.validar };
     this.route.queryParamMap.subscribe(params => {
@@ -610,6 +626,12 @@ export class FormVacancies {
 
 
   async ngOnInit(): Promise<void> {
+    this.parametrizacionS.tiposIdentificacion().subscribe(tipos => {
+      this.tiposDoc = tipos;
+      this.cdr.markForCheck();
+    });
+    this.cargarOficinas();
+
     this.openDialog();
     this.cargarDatosJSON();
 
@@ -736,7 +758,8 @@ export class FormVacancies {
       const promesasDeSubida = archivosAEnviar.map(({ key, file, fileName, typeId }) => {
         return new Promise<void>((resolveSubida, rejectSubida) => {
           this.gestionDocumentosService
-            .guardarDocumento(fileName, this.numeroCedula, typeId, file)
+            // ADR-010: número limpio + tipo de la persona (el servicio quita la x vieja).
+            .guardarDocumento(fileName, this.numeroCedula, typeId, file, undefined, this.formHojaDeVida2?.get('tipoDoc')?.value)
             .subscribe({
               next: () => {
                 resolveSubida();
@@ -795,20 +818,20 @@ export class FormVacancies {
     Object.keys(this.formHojaDeVida2.controls).forEach(campo => {
       const control = this.formHojaDeVida2.get(campo);
       if (control?.invalid && !camposIgnorados.includes(campo)) {
-        camposInvalidos.push(campo);
+        // `hijos` es un FormArray: reportarlo por su nombre solo decía "hijos" y la persona
+        // no tenía forma de saber qué fila ni qué dato faltaba. Se desglosa por fila.
+        if (campo === 'hijos') {
+          camposInvalidos.push(...this.hijosIncompletos());
+        } else {
+          camposInvalidos.push(campo);
+        }
       }
     });
 
-    if (camposInvalidos.length > 0) {
-      Swal.fire({
-        title: '¡Formulario incompleto!',
-        text: `Por favor, completa todos los campos obligatorios: ${camposInvalidos.join(', ')}`,
-        icon: 'warning',
-        confirmButtonText: 'Aceptar',
-      });
-    }
-
-    // Si hay campos inválidos en cualquiera de los dos formularios, mostramos el Swal
+    // Un solo aviso: antes había DOS bloques con la misma condición (uno con el listado en
+    // texto plano y otro con <ul>), así que a quien le faltara un campo le salían dos
+    // diálogos idénticos seguidos. Se conserva el de la lista, que es el legible y el que
+    // lleva colgado el `else` con el envío.
     if (camposInvalidos.length > 0) {
       Swal.fire({
         title: '¡Formulario incompleto!',
@@ -1136,6 +1159,17 @@ export class FormVacancies {
     }
 
 
+    const fechaExpedicion = this.aIsoFecha(this.fechaExpedicionBusqueda);
+    if (!fechaExpedicion) {
+      Swal.fire({
+        title: 'Falta la fecha de expedición',
+        text: 'Escribe la fecha de expedición del documento tal como aparece en él. La pedimos para confirmar que el documento es tuyo.',
+        icon: 'error',
+        confirmButtonText: 'Aceptar',
+      });
+      return;
+    }
+
     Swal.fire({
       title: 'Confirmar búsqueda',
       text: `¿Deseas buscar la cédula ${this.numeroCedula}?`,
@@ -1150,28 +1184,44 @@ export class FormVacancies {
 
         localStorage.setItem('cedula', this.numeroCedula);
 
-        this.candidateS.buscarCandidatoPorCedula(this.numeroCedula).subscribe({
+        // Precarga por `prefill-by-document`, la vía anónima. Antes se llamaba a
+        // /contratacion/buscarCandidato/{cedula}, que no es pública (401 para el candidato)
+        // y devuelve la ficha COMPLETA: bastaría conocer una cédula para leer el expediente
+        // de su dueño. Acá la fecha de expedición hace de segundo factor de titularidad.
+        this.candidateS
+          .getPrefillByDocumento(this.tipoDocBusqueda, String(this.numeroCedula), fechaExpedicion)
+          .subscribe({
           next: (response) => {
             this.mostrarFormulario = true;
+            // La app corre ZONELESS (provideZonelessChangeDetection): mutar una propiedad
+            // dentro del callback de un HTTP no repinta nada por sí solo. Sin este aviso el
+            // Swal salía —lo pinta SweetAlert directo en el DOM— pero el @if del formulario
+            // nunca se reevaluaba y la persona se quedaba mirando la caja de búsqueda.
+            this.cdr.markForCheck();
             Swal.fire({
               title: 'Cédula encontrada',
               text: 'Actualiza tus datos',
               icon: 'success',
               confirmButtonText: 'Aceptar',
             });
-            this.llenarFormularioConDatos(response);
+            this.llenarFormularioConPrefill(response);
           },
           error: (error) => {
-            console.error(error);
-            if (error.error?.message?.startsWith('No se encontraron datos para la cédula ingresada')) {
-              Swal.fire({
-                title: 'Cédula no encontrada',
-                text: 'Procede a llenar el formulario con los datos por favor.',
-                icon: 'success',
-                confirmButtonText: 'Aceptar',
-              });
-              this.mostrarFormulario = true;
-            }
+            // 404 = o el documento no está registrado, o la fecha de expedición no coincide.
+            // El backend no distingue los dos casos a propósito (si lo hiciera, este
+            // formulario serviría para averiguar qué cédulas están registradas). Aquí no se
+            // bloquea a nadie: se abre el formulario en blanco, que es lo que ya hacía.
+            this.mostrarFormulario = true;
+            this.cdr.markForCheck();
+            Swal.fire({
+              title: error?.status === 404 ? 'No encontramos tus datos' : 'No pudimos precargar',
+              text:
+                error?.status === 404
+                  ? 'Revisa el tipo de documento, el número y la fecha de expedición. Si es tu primera vez, sigue y llena el formulario.'
+                  : 'Sigue y llena el formulario con tus datos.',
+              icon: 'info',
+              confirmButtonText: 'Aceptar',
+            });
           }
         });
       }
@@ -1197,7 +1247,7 @@ export class FormVacancies {
       datosHijo.vive_con_trabajador
     );
 
-    return new FormGroup({
+    const g = new FormGroup({
       nombreHijo: new FormControl(datosHijo.nombre, Validators.required),
 
       // SEXO, FECHA NACIMIENTO, DOCUMENTO DE IDENTIDAD, OCUPACION, Curso
@@ -1216,195 +1266,218 @@ export class FormVacancies {
 
       ocupacionHijo: new FormControl(datosHijo.estudia_o_trabaja, Validators.required),
 
-      cursoHijo: new FormControl(datosHijo.curso, Validators.required),
+      // `cursoHijo` NO lleva required fijo: se lo pone `aplicarReglaCursoHijo` solo si la
+      // ocupación dice que el hijo estudia. Ver ahí el porqué.
+      cursoHijo: new FormControl(datosHijo.curso),
 
     });
+
+    // `false` = no borrar lo que venga precargado: si la base trae un curso, se respeta
+    // aunque la ocupación no diga "estudia".
+    this.aplicarReglaCursoHijo(g, false);
+    return g;
   }
 
-  llenarFormularioConDatos(datos: any) {
-    if (datos.data && datos.data.length > 0) {
-      let datosHoja = datos.data[0]; // Asume que quieres llenar el formulario con el primer objeto en el array 'data'
-      // Encuentra el objeto correspondiente a "Sí" o "No" en opcionBinaria
-      const opcionSeleccionada = this.opcionBinaria.find(
-        (opcion) =>
-          (datosHoja.estudia_actualmente === 'Sí' && opcion.value === true) ||
-          (datosHoja.estudia_actualmente === 'No' && opcion.value === false)
-      );
+  /**
+   * Rellena la hoja de vida con lo que devuelve `prefill-by-document`.
+   *
+   * Reemplaza al `llenarFormularioConDatos` anterior, que leía `datos.data[0]` con los
+   * nombres de columna del Django viejo (`numerodeceduladepersona`, `tipodedocumento`,
+   * `primercorreoelectronico`…). Ningún backend produce ya esa forma: el guardia
+   * `if (datos.data && datos.data.length)` era falso siempre, así que la precarga llevaba
+   * sin hacer nada desde la migración a microservicios — el 401 solo lo tapaba.
+   *
+   * Los controles binarios de este formulario son booleanos de verdad (`opcionBinaria`
+   * usa true/false), a diferencia del formulario de contratación que usa 'SI'/'NO'.
+   */
+  private llenarFormularioConPrefill(cand: any): void {
+    if (!cand || typeof cand !== 'object') return;
 
-      //this.actualizarEdadesHijos(datosHoja.num_hijos_dependen_economicamente);
+    const txt = (v: any) => (v === null || v === undefined ? '' : String(v));
+    const partes = (v: any): string[] =>
+      String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    // 'SI'/'SÍ'/true → true; 'NO'/false → false; vacío → '' (deja el select sin elegir).
+    const aBool = (v: any): boolean | '' => {
+      if (v === true || v === false) return v;
+      const t = String(v ?? '').trim().toUpperCase();
+      if (!t) return '';
+      if (t === 'SI' || t === 'SÍ' || t === 'TRUE' || t === '1') return true;
+      if (t === 'NO' || t === 'FALSE' || t === '0') return false;
+      return '';
+    };
 
-      if (datosHoja && datosHoja.numerodeceduladepersona !== undefined) {
+    const info = cand.info_cc ?? {};
+    const contacto = cand.contacto ?? {};
+    const residencia = cand.residencia ?? {};
+    const vivienda = cand.vivienda ?? {};
+    const expResumen = cand.experiencia_resumen ?? {};
+    const dot = cand.dotacion ?? {};
+    const emer = cand.emergencia ?? {};
+    const cony = cand.conyuge ?? {};
+    const padre = cand.padre ?? {};
+    const madre = cand.madre ?? {};
+    const evalc = cand.evaluacion ?? {};
+    const entr = cand.entrevista ?? {};
+    const formacion0 = Array.isArray(cand.formaciones) && cand.formaciones.length ? cand.formaciones[0] : {};
+    const exp0 = Array.isArray(cand.experiencias) && cand.experiencias.length ? cand.experiencias[0] : {};
+    const rp = Array.isArray(cand.referencias_personales) ? cand.referencias_personales : [];
+    const rf = Array.isArray(cand.referencias_familiares) ? cand.referencias_familiares : [];
+    const rp0 = rp[0] ?? {}, rp1 = rp[1] ?? {};
+    const rf0 = rf[0] ?? {}, rf1 = rf[1] ?? {};
+    const hijos: any[] = Array.isArray(cand.hijos) ? cand.hijos : [];
 
-        this.formHojaDeVida2.patchValue({
-          tipoDoc: datosHoja.tipodedocumento !== '-' ? datosHoja.tipodedocumento : '',
-          numeroCedula: datosHoja.numerodeceduladepersona !== '-' ? datosHoja.numerodeceduladepersona : '',
-          numeroCedula2: datosHoja.numerodeceduladepersona !== '-' ? datosHoja.numerodeceduladepersona : '',
-          pApellido: datosHoja.primer_apellido !== '-' ? datosHoja.primer_apellido : '',
-          sApellido: datosHoja.segundo_apellido !== '-' ? datosHoja.segundo_apellido : '',
-          pNombre: datosHoja.primer_nombre !== '-' ? datosHoja.primer_nombre : '',
-          sNombre: datosHoja.segundo_nombre !== '-' ? datosHoja.segundo_nombre : '',
-          genero: datosHoja.genero !== '-' ? datosHoja.genero : '',
-          correo: datosHoja.primercorreoelectronico !== '-' ? datosHoja.primercorreoelectronico : '',
-          numCelular: datosHoja.celular !== '-' ? datosHoja.celular : '',
-          numWha: datosHoja.whatsapp !== '-' ? datosHoja.whatsapp : '',
-          departamento: datosHoja.departamento !== '-' ? datosHoja.departamento : '',
+    // El orden importa: los gatillos (estadoCivil, viveConyuge, elPadreVive, madreVive,
+    // escolaridad, experienciaLaboral, numHijosDependientes) van ANTES que los campos que
+    // su toggle habilita; si no, el toggle corre después y los vacía.
+    this.formHojaDeVida2.patchValue({
+      tipoDoc: txt(cand.tipo_doc),
+      numeroCedula: txt(cand.numero_documento),
+      numeroCedula2: txt(cand.numero_documento),
 
-          estadoCivil: datosHoja.estado_civil !== '-' ? datosHoja.estado_civil : '',
-          direccionResidencia: datosHoja.direccion_residencia !== '-' ? datosHoja.direccion_residencia : '',
-          zonaResidencia: datosHoja.barrio !== '-' ? datosHoja.barrio : '',
-          fechaExpedicionCC: datosHoja.fecha_expedicion_cc !== '-' ? datosHoja.fecha_expedicion_cc : '',
-          departamentoExpedicionCC: datosHoja.departamento_expedicion_cc !== '-' ? datosHoja.departamento_expedicion_cc : '',
-          municipioExpedicionCC: datosHoja.municipio_expedicion_cc !== '-' ? datosHoja.municipio_expedicion_cc : '',
-          departamentoNacimiento: datosHoja.lugar_nacimiento_departamento !== '-' ? datosHoja.lugar_nacimiento_departamento : '',
-          municipioNacimiento: datosHoja.lugar_nacimiento_municipio !== '-' ? datosHoja.lugar_nacimiento_municipio : '',
-          rh: datosHoja.rh !== '-' ? datosHoja.rh : '',
-          lateralidad: datosHoja.zurdo_diestro !== '-' ? datosHoja.zurdo_diestro : '',
+      pNombre: txt(cand.primer_nombre),
+      sNombre: txt(cand.segundo_nombre),
+      pApellido: txt(cand.primer_apellido),
+      sApellido: txt(cand.segundo_apellido),
+      genero: txt(cand.sexo),
+      fechaNacimiento: txt(cand.fecha_nacimiento),
+      estadoCivil: txt(cand.estado_civil),
+      rh: txt(cand.rh),
+      lateralidad: txt(cand.zurdo_diestro),
 
-          ciudad: datosHoja.municipio !== '-' ? datosHoja.municipio : '',
-          tiempoResidenciaZona: datosHoja.hacecuantoviveenlazona !== '-' ? datosHoja.hacecuantoviveenlazona : '',
-          lugarAnteriorResidencia: datosHoja.lugar_anterior_residencia !== '-' ? datosHoja.lugar_anterior_residencia : '',
-          razonCambioResidencia: datosHoja.hace_cuanto_se_vino_y_porque !== '-' ? datosHoja.hace_cuanto_se_vino_y_porque : '',
-          zonasConocidas: datosHoja.zonas_del_pais !== '-' ? datosHoja.zonas_del_pais : '',
-          preferenciaResidencia: datosHoja.donde_le_gustaria_vivir !== '-' ? datosHoja.donde_le_gustaria_vivir : '',
-          fechaNacimiento: datosHoja.fecha_nacimiento !== '-' ? datosHoja.fecha_nacimiento : '',
-          estudiaActualmente: opcionSeleccionada, // Asigna el objeto encontrado
+      correo: txt(contacto.email),
+      numCelular: txt(contacto.celular),
+      numWha: txt(contacto.whatsapp),
 
-          familiarEmergencia: datosHoja.familiar_emergencia !== '-' ? datosHoja.familiar_emergencia : '',
-          parentescoFamiliarEmergencia: datosHoja.parentesco_familiar_emergencia !== '-' ? datosHoja.parentesco_familiar_emergencia : '',
-          direccionFamiliarEmergencia: datosHoja.direccion_familiar_emergencia !== '-' ? datosHoja.direccion_familiar_emergencia : '',
-          barrioFamiliarEmergencia: datosHoja.barrio_familiar_emergencia !== '-' ? datosHoja.barrio_familiar_emergencia : '',
-          telefonoFamiliarEmergencia: datosHoja.telefono_familiar_emergencia !== '-' ? datosHoja.telefono_familiar_emergencia : '',
-          ocupacionFamiliar_Emergencia: datosHoja.ocupacion_familiar_emergencia !== '-' ? datosHoja.ocupacion_familiar_emergencia : '',
+      fechaExpedicionCC: txt(info.fecha_expedicion),
 
-          // Formulario publico segunda parte
-          escolaridad: datosHoja.escolaridad !== '-' ? datosHoja.escolaridad : '',
-          estudiosExtras: datosHoja.estudiosExtra !== '-' ? datosHoja.estudiosExtra : '',
-          nombreInstitucion: datosHoja.nombre_institucion !== '-' ? datosHoja.nombre_institucion : '',
-          anoFinalizacion: datosHoja.ano_finalizacion !== '-' ? datosHoja.ano_finalizacion : '',
-          tituloObtenido: datosHoja.titulo_obtenido !== '-' ? datosHoja.titulo_obtenido : '',
-          tallaChaqueta: datosHoja.chaqueta !== '-' ? datosHoja.chaqueta : '',
-          tallaPantalon: datosHoja.pantalon !== '-' ? datosHoja.pantalon : '',
-          tallaCamisa: datosHoja.camisa !== '-' ? datosHoja.camisa : '',
-          tallaCalzado: datosHoja.calzado !== '-' ? datosHoja.calzado : '',
+      direccionResidencia: txt(residencia.direccion),
+      zonaResidencia: txt(residencia.barrio),
+      tiempoResidenciaZona: txt(residencia.hace_cuanto_vive),
+      lugarAnteriorResidencia: txt(residencia.lugar_anterior),
+      razonCambioResidencia: txt(residencia.razon_mudanza),
+      zonasConocidas: txt(residencia.zonas_del_pais),
 
-          nombresConyuge: datosHoja.nombre_conyugue !== '-' ? datosHoja.nombre_conyugue : '',
-          apellidosConyuge: datosHoja.apellido_conyugue !== '-' ? datosHoja.apellido_conyugue : '',
-          documentoIdentidadConyuge: datosHoja.num_doc_identidad_conyugue !== '-' ? datosHoja.num_doc_identidad_conyugue : '',
-          viveConyuge: datosHoja.vive_con_el_conyugue !== '-' ? this.stringToBoolean(datosHoja.vive_con_el_conyugue) : '',
-          direccionConyuge: datosHoja.direccion_conyugue !== '-' ? datosHoja.direccion_conyugue : '',
-          telefonoConyuge: datosHoja.telefono_conyugue !== '-' ? datosHoja.telefono_conyugue : '',
-          barrioConyuge: datosHoja.barrio_municipio_conyugue !== '-' ? datosHoja.barrio_municipio_conyugue : '',
-          ocupacionConyuge: datosHoja.ocupacion_conyugue !== '-' ? datosHoja.ocupacion_conyugue : '',
-          telefonoLaboralConyuge: datosHoja.telefono_laboral_conyugue !== '-' ? datosHoja.telefono_laboral_conyugue : '',
-          direccionLaboralConyuge: datosHoja.direccion_laboral_conyugue !== '-' ? datosHoja.direccion_laboral_conyugue : '',
+      estudiaActualmente: aBool(vivienda.estudia_actualmente),
+      familiaSolo: aBool(vivienda.familia_un_solo_ingreso),
+      caracteristicasVivienda: txt(vivienda.caracteristicas_vivienda),
+      numeroHabitaciones: vivienda.num_habitaciones ?? '',
+      personasPorHabitacion: vivienda.personas_por_habitacion ?? '',
+      cuidadorHijos: txt(vivienda.responsable_hijos),
+      conQuienViveChecks: partes(vivienda.personas_con_quien_convive),
+      expectativasVidaChecks: partes(vivienda.expectativas_de_vida),
+      tiposViviendaChecks: partes(vivienda.tipo_vivienda),
+      comodidadesChecks: partes(vivienda.servicios),
+      numHijosDependientes: hijos.length || (vivienda.num_hijos_dependen_economicamente ?? ''),
 
-          nombrePadre: datosHoja.nombre_padre !== '-' ? datosHoja.nombre_padre : '',
-          elPadreVive: datosHoja.vive_padre !== '-' ? this.stringToBoolean(datosHoja.vive_padre) : '',
-          ocupacionPadre: datosHoja.ocupacion_padre !== '-' ? datosHoja.ocupacion_padre : '',
-          direccionPadre: datosHoja.direccion_padre !== '-' ? datosHoja.direccion_padre : '',
-          telefonoPadre: datosHoja.telefono_padre !== '-' ? datosHoja.telefono_padre : '',
-          barrioPadre: datosHoja.barrio_padre !== '-' ? datosHoja.barrio_padre : '',
-          nombreMadre: datosHoja.nombre_madre !== '-' ? datosHoja.nombre_madre : '',
+      escolaridad: txt(formacion0.nivel),
+      nombreInstitucion: txt(formacion0.institucion),
+      anoFinalizacion: formacion0.anio_finalizacion ?? '',
+      tituloObtenido: txt(formacion0.titulo_obtenido),
+      // OJO: en ESTE formulario `estudiosExtras` es un FormArray (campos dinámicos), no un
+      // campo de texto — pasarle un string revienta con "t.forEach is not a function" y se
+      // lleva por delante todo el patchValue. `estudiosExtrasSelect` sí es un control normal.
+      estudiosExtras: partes(formacion0.estudios_extra),
+      estudiosExtrasSelect: partes(formacion0.estudios_extra),
 
-          madreVive: datosHoja.vive_madre !== '-' ? this.stringToBoolean(datosHoja.vive_madre) : '',
-          ocupacionMadre: datosHoja.ocupacion_madre !== '-' ? datosHoja.ocupacion_madre : '',
-          direccionMadre: datosHoja.direccion_madre !== '-' ? datosHoja.direccion_madre : '',
-          telefonoMadre: datosHoja.telefono_madre !== '-' ? datosHoja.telefono_madre : '',
-          barrioMadre: datosHoja.barrio_madre !== '-' ? datosHoja.barrio_madre : '',
+      tallaChaqueta: dot.chaqueta ?? '',
+      tallaPantalon: dot.pantalon ?? '',
+      tallaCamisa: dot.camisa ?? '',
+      tallaCalzado: dot.calzado ?? '',
 
+      familiarEmergencia: txt(emer.nombre),
+      parentescoFamiliarEmergencia: txt(emer.parentesco),
+      direccionFamiliarEmergencia: txt(emer.direccion),
+      barrioFamiliarEmergencia: txt(emer.barrio),
+      telefonoFamiliarEmergencia: txt(emer.telefono),
+      ocupacionFamiliar_Emergencia: txt(emer.ocupacion),
 
-          nombreReferenciaPersonal1: datosHoja.nombre_referencia_personal1 !== '-' ? datosHoja.nombre_referencia_personal1 : '',
-          telefonoReferencia1: datosHoja.telefono_referencia_personal1 !== '-' ? datosHoja.telefono_referencia_personal1 : '',
-          ocupacionReferencia1: datosHoja.ocupacion_referencia_personal1 !== '-' ? datosHoja.ocupacion_referencia_personal1 : '',
-          tiempoConoceReferenciaPersonal1: datosHoja.tiempo_conoce_referencia_personal1 !== '-' ? datosHoja.tiempo_conoce_referencia_personal1 : '',
+      viveConyuge: aBool(cony.vive_con),
+      nombresConyuge: txt(cony.nombre),
+      apellidosConyuge: txt(cony.apellido),
+      documentoIdentidadConyuge: txt(cony.numero_de_documento),
+      direccionConyuge: txt(cony.direccion),
+      telefonoConyuge: txt(cony.telefono),
+      barrioConyuge: txt(cony.barrio),
+      ocupacionConyuge: txt(cony.ocupacion),
 
-          nombreReferenciaPersonal2: datosHoja.nombre_referencia_personal2 !== '-' ? datosHoja.nombre_referencia_personal2 : '',
-          telefonoReferencia2: datosHoja.telefono_referencia_personal2 !== '-' ? datosHoja.telefono_referencia_personal2 : '',
-          ocupacionReferencia2: datosHoja.ocupacion_referencia_personal2 !== '-' ? datosHoja.ocupacion_referencia_personal2 : '',
-          tiempoConoceReferenciaPersonal2: datosHoja.tiempo_conoce_referencia_personal2 !== '-' ? datosHoja.tiempo_conoce_referencia_personal2 : '',
+      elPadreVive: aBool(padre.vive_con),
+      nombrePadre: txt(padre.nombre),
+      ocupacionPadre: txt(padre.ocupacion),
+      direccionPadre: txt(padre.direccion),
+      telefonoPadre: txt(padre.telefono),
+      barrioPadre: txt(padre.barrio),
 
-          nombreReferenciaFamiliar1: datosHoja.nombre_referencia_familiar1 !== '-' ? datosHoja.nombre_referencia_familiar1 : '',
-          telefonoReferenciaFamiliar1: datosHoja.telefono_referencia_familiar1 !== '-' ? datosHoja.telefono_referencia_familiar1 : '',
-          ocupacionReferenciaFamiliar1: datosHoja.ocupacion_referencia_familiar1 !== '-' ? datosHoja.ocupacion_referencia_familiar1 : '',
-          parentescoReferenciaFamiliar1: datosHoja.parentesco_referencia_familiar1 !== '-' ? datosHoja.parentesco_referencia_familiar1 : '',
+      madreVive: aBool(madre.vive_con),
+      nombreMadre: txt(madre.nombre),
+      ocupacionMadre: txt(madre.ocupacion),
+      direccionMadre: txt(madre.direccion),
+      telefonoMadre: txt(madre.telefono),
+      barrioMadre: txt(madre.barrio),
 
-          nombreReferenciaFamiliar2: datosHoja.nombre_referencia_familiar2 !== '-' ? datosHoja.nombre_referencia_familiar2 : '',
-          telefonoReferenciaFamiliar2: datosHoja.telefono_referencia_familiar2 !== '-' ? datosHoja.telefono_referencia_familiar2 : '',
-          ocupacionReferenciaFamiliar2: datosHoja.ocupacion_referencia_familiar2 !== '-' ? datosHoja.ocupacion_referencia_familiar2 : '',
-          parentescoReferenciaFamiliar2: datosHoja.parentesco_referencia_familiar2 !== '-' ? datosHoja.parentesco_referencia_familiar2 : '',
+      nombreReferenciaPersonal1: txt(rp0.nombre),
+      telefonoReferencia1: txt(rp0.telefono),
+      ocupacionReferencia1: txt(rp0.ocupacion),
+      tiempoConoceReferenciaPersonal1: txt(rp0.tiempo_conoce),
+      nombreReferenciaPersonal2: txt(rp1.nombre),
+      telefonoReferencia2: txt(rp1.telefono),
+      ocupacionReferencia2: txt(rp1.ocupacion),
+      tiempoConoceReferenciaPersonal2: txt(rp1.tiempo_conoce),
 
-          experienciaLaboral: this.stringToBoolean(datosHoja.tiene_experiencia_laboral !== '-' ? datosHoja.tiene_experiencia_laboral : ''),
+      nombreReferenciaFamiliar1: txt(rf0.nombre),
+      telefonoReferenciaFamiliar1: txt(rf0.telefono),
+      ocupacionReferenciaFamiliar1: txt(rf0.ocupacion),
+      parentescoReferenciaFamiliar1: txt(rf0.parentesco),
+      nombreReferenciaFamiliar2: txt(rf1.nombre),
+      telefonoReferenciaFamiliar2: txt(rf1.telefono),
+      ocupacionReferenciaFamiliar2: txt(rf1.ocupacion),
+      parentescoReferenciaFamiliar2: txt(rf1.parentesco),
 
-          areaCultivoPoscosecha: datosHoja.area_cultivo_poscosecha !== '-' ? datosHoja.area_cultivo_poscosecha : '',
-          laboresRealizadas: datosHoja.labores_realizadas !== '-' ? datosHoja.labores_realizadas : '',
-          tiempoExperiencia: datosHoja.tiempo_experiencia !== '-' ? datosHoja.tiempo_experiencia : '',
+      experienciaLaboral: aBool(expResumen.tiene_experiencia),
+      areaExperiencia: partes(expResumen.area_experiencia),
+      tiempoExperiencia: txt(expResumen.tiempo_experiencia_texto || exp0.tiempo_trabajado),
+      empresas_laborado: txt(expResumen.empresas_laborado),
 
+      nombreEmpresa1: txt(exp0.empresa),
+      direccionEmpresa1: txt(exp0.direccion),
+      telefonosEmpresa1: txt(exp0.telefonos),
+      nombreJefe1: txt(exp0.nombre_jefe),
+      cargoEmpresa1: txt(exp0.cargo),
+      fechaRetiro1: txt(exp0.fecha_retiro),
+      motivoRetiro1: txt(exp0.motivo_retiro),
 
-          nombreEmpresa1: datosHoja.nombre_expe_laboral1_empresa !== '-' ? datosHoja.nombre_expe_laboral1_empresa : '',
-          direccionEmpresa1: datosHoja.direccion_empresa1 !== '-' ? datosHoja.direccion_empresa1 : '',
-          telefonosEmpresa1: datosHoja.telefonos_empresa1 !== '-' ? datosHoja.telefonos_empresa1 : '',
-          nombreJefe1: datosHoja.nombre_jefe_empresa1 !== '-' ? datosHoja.nombre_jefe_empresa1 : '',
-          cargoTrabajador1: datosHoja.cargo_empresa1 !== '-' ? datosHoja.cargo_empresa1 : '',
-          fechaRetiro1: datosHoja.fecha_retiro_empresa1 !== '-' ? datosHoja.fecha_retiro_empresa1 : '',
-          motivoRetiro1: datosHoja.motivo_retiro_empresa1 !== '-' ? datosHoja.motivo_retiro_empresa1 : '',
-          cargoEmpresa1: datosHoja.cargoEmpresa1 !== '-' ? datosHoja.cargoEmpresa1 : '',
-          empresas_laborado: datosHoja.empresas_laborado !== '-' ? datosHoja.empresas_laborado : '',
-          labores_realizadas: datosHoja.labores_realizadas !== '-' ? datosHoja.labores_realizadas : '',
-          rendimiento: datosHoja.rendimiento !== '-' ? datosHoja.rendimiento : '',
-          porqueRendimiento: datosHoja.porqueRendimiento !== '-' ? datosHoja.porqueRendimiento : '',
+      rendimiento: txt(evalc.rendimiento_laboral),
+      porqueLofelicitarian: txt(evalc.porque_lo_felicitarian),
+      malentendido: txt(evalc.malentendido),
+      actividadesDi: txt(evalc.actividades_diarias),
+      personas_a_cargo: partes(evalc.personas_a_cargo),
 
-          nombreEmpresa2: datosHoja.nombre_expe_laboral2_empresa !== '-' ? datosHoja.nombre_expe_laboral2_empresa : '',
-          direccionEmpresa2: datosHoja.direccion_empresa2 !== '-' ? datosHoja.direccion_empresa2 : '',
-          telefonosEmpresa2: datosHoja.telefonos_empresa2 !== '-' ? datosHoja.telefonos_empresa2 : '',
-          nombreJefe2: datosHoja.nombre_jefe_empresa2 !== '-' ? datosHoja.nombre_jefe_empresa2 : '',
-          cargoTrabajador2: datosHoja.cargo_empresa2 !== '-' ? datosHoja.cargo_empresa2 : '',
-          fechaRetiro2: datosHoja.fecha_retiro_empresa2 !== '-' ? datosHoja.fecha_retiro_empresa2 : '',
-          motivoRetiro2: datosHoja.motivo_retiro_empresa2 !== '-' ? datosHoja.motivo_retiro_empresa2 : '',
+      fuenteVacante: txt(entr.como_se_entero),
+    });
 
-          numHijosDependientes: datosHoja.num_hijos_dependen_economicamente !== '-' ? datosHoja.num_hijos_dependen_economicamente : '',
-          edadHijo1: datosHoja.edad_hijo1 !== '-' ? datosHoja.edad_hijo1 : '',
-          edadHijo2: datosHoja.edad_hijo2 !== '-' ? datosHoja.edad_hijo2 : '',
-          edadHijo3: datosHoja.edad_hijo3 !== '-' ? datosHoja.edad_hijo3 : '',
-          edadHijo4: datosHoja.edad_hijo4 !== '-' ? datosHoja.edad_hijo4 : '',
-          edadHijo5: datosHoja.edad_hijo5 !== '-' ? datosHoja.edad_hijo5 : '',
+    // El territorio va aparte: los <mat-option> salen de colombia.json ("Bogotá D.C",
+    // "Tolima"), pero la base guarda en mayúscula ("BOGOTÁ D.C", "TOLIMA"). Un patchValue
+    // con el texto crudo no casa con ninguna opción y el select se queda en blanco.
+    this.patchTerritorio(cand, info);
 
-          cuidadorHijos: datosHoja.quien_los_cuida !== '-' ? datosHoja.quien_los_cuida : '',
+    // Los hijos llegan con los nombres del prefill (fecha_nac, numero_de_documento,
+    // ocupacion); `crearFormGroupHijoConDatos` espera los del Django viejo. Se traducen
+    // aquí para no tocar esa fábrica, que también usa el borrador de localStorage.
+    this.llenarDatosHijos(
+      hijos.map((h) => ({
+        nombre: h?.nombre
+          || [h?.primer_nombre, h?.segundo_nombre, h?.primer_apellido, h?.segundo_apellido]
+              .map((x: any) => String(x ?? '').trim()).filter(Boolean).join(' '),
+        sexo: h?.sexo ?? '',
+        fecha_nacimiento: h?.fecha_nac ?? '',
+        no_documento: h?.numero_de_documento ?? '',
+        estudia_o_trabaja: h?.ocupacion ?? '',
+        curso: h?.curso ?? '',
+      })),
+    );
 
-          familiaSolo: this.stringToBoolean(datosHoja.familia_con_un_solo_ingreso !== '-' ? datosHoja.familia_con_un_solo_ingreso : ''),
-          numeroHabitaciones: datosHoja.num_habitaciones !== '-' ? datosHoja.num_habitaciones : '',
-          personasPorHabitacion: datosHoja.num_personas_por_habitacion !== '-' ? datosHoja.num_personas_por_habitacion : '',
-          tipoVivienda2: datosHoja.tipo_vivienda_2p !== '-' ? datosHoja.tipo_vivienda_2p : '',
-          caracteristicasVivienda: datosHoja.caractteristicas_vivienda !== '-' ? datosHoja.caractteristicas_vivienda : '',
-          fuenteVacante: datosHoja.como_se_entero !== '-' ? datosHoja.como_se_entero : '',
-
-
-          areaExperiencia: datosHoja.area_experiencia ? datosHoja.area_experiencia.split(',').map((item: string) => item.trim()) : [],
-          conQuienViveChecks: datosHoja.personas_con_quien_convive ? datosHoja.personas_con_quien_convive.split(',').map((item: string) => item.trim()) : [],
-          tiposViviendaChecks: datosHoja.tipo_vivienda ? datosHoja.tipo_vivienda.split(',').map((item: string) => item.trim()) : [],
-          comodidadesChecks: datosHoja.servicios ? datosHoja.servicios.split(',').map((item: string) => item.trim()) : [],
-          expectativasVidaChecks: datosHoja.expectativas_de_vida ? datosHoja.expectativas_de_vida.split(',').map((item: string) => item.trim()) : [],
-          personas_a_cargo: datosHoja.personas_a_cargo ? datosHoja.personas_a_cargo.split(',').map((item: string) => item.trim()) : [],
-
-          porqueLofelicitarian: datosHoja.porqueLofelicitarian !== '-' ? datosHoja.porqueLofelicitarian : '',
-          malentendido: datosHoja.malentendido !== '-' ? datosHoja.malentendido : '',
-          actividadesDi: datosHoja.actividadesDi !== '-' ? datosHoja.actividadesDi : '',
-          experienciaSignificativa: datosHoja.experienciaSignificativa !== '-' ? datosHoja.experienciaSignificativa : '',
-          motivacion: datosHoja.motivacion !== '-' ? datosHoja.motivacion : '',
-
-
-        });
-
-        // Suponiendo que datosHoja.hijos es el array con los datos de los hijos
-        this.llenarDatosHijos(datosHoja.hijos);
-
-      } else {
-        console.error(
-          'La propiedad numerodeceduladepersona no se encontró en los datos recibidos'
-        );
-      }
-    } else {
-      console.error('No se recibieron datos para llenar el formulario');
-    }
+    // Zoneless: sin esto los valores quedan en el FormGroup pero la vista sigue mostrando
+    // los campos vacíos.
+    this.cdr.markForCheck();
   }
 
 
@@ -1427,6 +1500,77 @@ export class FormVacancies {
       return false;
     }
     return stringValue.toLowerCase() === 'true';
+  }
+
+
+  /**
+   * Regla del curso del hijo: solo es obligatorio si el hijo ESTUDIA.
+   *
+   * Antes `cursoHijo` tenía `Validators.required` fijo, lo que dejaba el formulario
+   * imposible de enviar para quien tuviera un hijo que trabaja o que todavía no está en
+   * edad escolar: no hay curso que escribir y el campo nunca se podía satisfacer. El
+   * formulario de contratación ya resuelve esto igual (curso condicionado a la ocupación);
+   * acá estaba divergido porque cada pantalla escribió su propia fábrica de hijos.
+   *
+   * En este formulario la ocupación es texto libre (en contratación es un catálogo), así
+   * que se detecta por la raíz "ESTUDI" — cubre ESTUDIA, ESTUDIANTE y ESTUDIANDO, con o
+   * sin tildes o mayúsculas.
+   *
+   * @param limpiarAlNoEstudiar `false` al crear una fila PRECARGADA: si la base trae un
+   *        curso, se conserva aunque la ocupación no lo diga. Al escribir la persona sí se
+   *        limpia, para no enviar un curso que ya no aplica.
+   */
+  private aplicarReglaCursoHijo(g: FormGroup, limpiarAlNoEstudiar: boolean): void {
+    const estudia = (v: any) =>
+      String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().includes('ESTUDI');
+
+    const aplicar = (valorOcupacion: any, puedeLimpiar: boolean) => {
+      const curso = g.get('cursoHijo');
+      if (!curso) return;
+      if (estudia(valorOcupacion)) {
+        curso.setValidators(Validators.required);
+      } else {
+        curso.clearValidators();
+        if (puedeLimpiar) curso.setValue('', { emitEvent: false });
+      }
+      curso.updateValueAndValidity({ emitEvent: false });
+    };
+
+    // El valor inicial NO dispara valueChanges, así que la regla se aplica una vez de entrada.
+    aplicar(g.get('ocupacionHijo')?.value, limpiarAlNoEstudiar);
+
+    g.get('ocupacionHijo')?.valueChanges.subscribe((occ) => {
+      aplicar(occ, true);
+      this.cdr.markForCheck();
+    });
+  }
+
+
+  /**
+   * Desglosa qué le falta a cada fila de hijos, para que el aviso de "formulario
+   * incompleto" sea accionable ("Hijo 2: Ocupación") en vez de decir solo "hijos".
+   *
+   * Importa sobre todo tras una precarga: el prefill trae la ocupación en blanco para casi
+   * todos los hijos —la base no la tiene— así que esas filas nacen incompletas sin que la
+   * persona haya tocado nada, y hay que decirle exactamente dónde mirar.
+   */
+  private hijosIncompletos(): string[] {
+    const ETIQUETAS: Record<string, string> = {
+      nombreHijo: 'Nombre',
+      sexoHijo: 'Sexo',
+      fechaNacimientoHijo: 'Fecha de nacimiento',
+      docIdentidadHijo: 'Documento',
+      ocupacionHijo: 'Ocupación',
+      cursoHijo: 'Curso',
+    };
+    const salida: string[] = [];
+    this.hijosFormArray.controls.forEach((g, i) => {
+      const faltan = Object.keys(ETIQUETAS)
+        .filter((k) => g.get(k)?.invalid)
+        .map((k) => ETIQUETAS[k]);
+      if (faltan.length) salida.push(`Hijo ${i + 1}: ${faltan.join(', ')}`);
+    });
+    return salida.length ? salida : ['hijos'];
   }
 
   get hijosFormArray() {
@@ -1476,15 +1620,18 @@ export class FormVacancies {
   }
 
   crearFormGroupHijo(): FormGroup {
-    return new FormGroup({
+    const g = new FormGroup({
       nombreHijo: new FormControl('', Validators.required),
       // SEXO, FECHA NACIMIENTO, DOCUMENTO DE IDENTIDAD, OCUPACION, Curso
       sexoHijo: new FormControl('', Validators.required),
       fechaNacimientoHijo: new FormControl('', Validators.required),
       docIdentidadHijo: new FormControl('', Validators.required),
       ocupacionHijo: new FormControl('', Validators.required),
-      cursoHijo: new FormControl('', Validators.required),
+      // Sin required fijo — ver `aplicarReglaCursoHijo`.
+      cursoHijo: new FormControl(''),
     });
+    this.aplicarReglaCursoHijo(g, true);
+    return g;
   }
 
   generarArrayHijos(): Array<number> {
@@ -1871,31 +2018,27 @@ export class FormVacancies {
     'HABITACIÓN',
   ];
 
-  // Fuente de verdad: gestion_admin.Sede == NUMERO_POR_OFICINA del backend
-  // (GET /gestion_contratacion/oficinas/). Toda oficina de esta lista TIENE
-  // rango de numeracion de contratos; si se agrega una que no lo tenga, el
-  // backend rechaza el guardado con 400.
-  oficinas: string[] = [
-    'ADMINISTRATIVOS',
-    'ANDES',
-    'BOSA',
-    'CARTAGENITA',
-    'FACA_PRIMERA',
-    'FACA_PRINCIPAL',
-    'FONTIBÓN',
-    'FORANEOS',
-    'FUNZA',
-    'MADRID',
-    'MONTE_VERDE',
-    'ROSAL',
-    'SOACHA',
-    'SOTAQUIRA',
-    'SUBA',
-    'TOCANCIPÁ',
-    'USME',
-    'VIRTUAL',
-    'ZIPAQUIRÁ',
-  ];
+  // Oficinas que Selección ofrece (pedido #3): GET /gestion_admin/sedes/public/?seleccion=1,
+  // con respaldo a la lista fija de siempre SIN ANDES ni MONTE_VERDE. Si el registro ya trae
+  // una oficina que no se ofrece (un borrador viejo con ANDES), se conserva como opción.
+  private readonly oficinasSeleccion = inject(OficinasSeleccionService);
+  private readonly opcionesOficina = new OpcionesOficina();
+  get oficinas(): string[] {
+    return this.opcionesOficina.para(this.formHojaDeVida2?.get('oficina')?.value);
+  }
+
+  /** Trae la lista del catálogo y, si el enlace traía ?oficina= y no se aplicó, lo reintenta. */
+  private cargarOficinas(): void {
+    this.oficinasSeleccion.nombres().subscribe((lista) => {
+      this.opcionesOficina.fijarBase(lista);
+      const param = (this.route.snapshot.queryParamMap.get('oficina') || '').toUpperCase().trim();
+      if (param && !this.oficinaBloqueada && this.opcionesOficina.lista.includes(param)) {
+        this.formHojaDeVida2.get('oficina')?.setValue(param);
+        this.oficinaBloqueada = true;
+      }
+      this.cdr.markForCheck();
+    });
+  }
 
 
   listaPosiblesRespuestasConquienVive: any[] = [
@@ -1979,4 +2122,71 @@ export class FormVacancies {
     'SIN EXPERIENCIA',
   ];
 
+
+  /**
+   * Rellena los seis selects territoriales (departamento + municipio de residencia,
+   * de expedición y de nacimiento) con la grafía EXACTA del catálogo colombia.json.
+   *
+   * Dos pasos a propósito: primero los departamentos, porque su `valueChanges` es lo que
+   * llena `ciudadesResidencia` / `ciudadesExpedicionCC` / `ciudadesNacimiento`; recién
+   * después existen las opciones de municipio contra las que casar.
+   *
+   * Si el catálogo aún no cargó (`this.datos`), se patchea el texto crudo: es lo que había
+   * antes y al menos deja el valor en el control.
+   */
+  private patchTerritorio(cand: any, info: any): void {
+    const crudo = {
+      departamento: cand?.departamento ?? '',
+      ciudad: cand?.municipio ?? '',
+      departamentoExpedicionCC: info?.depto_expedicion ?? '',
+      municipioExpedicionCC: info?.mpio_expedicion ?? '',
+      departamentoNacimiento: info?.depto_nacimiento ?? '',
+      municipioNacimiento: info?.mpio_nacimiento ?? '',
+    };
+
+    if (!Array.isArray(this.datos) || !this.datos.length) {
+      this.formHojaDeVida2.patchValue(crudo);
+      return;
+    }
+
+    // Compara sin tildes ni mayúsculas: la base tiene "BOGOTÁ D.C" y el catálogo
+    // "Bogotá D.C", y en otros registros aparece sin tilde.
+    const plano = (v: any) =>
+      String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+    const deCatalogo = (lista: string[], valor: any): string => {
+      const buscado = plano(valor);
+      if (!buscado) return '';
+      return (lista || []).find((x) => plano(x) === buscado) ?? '';
+    };
+
+    const deptos: string[] = this.datos.map((d: any) => d.departamento);
+
+    this.formHojaDeVida2.patchValue({
+      departamento: deCatalogo(deptos, crudo.departamento),
+      departamentoExpedicionCC: deCatalogo(deptos, crudo.departamentoExpedicionCC),
+      departamentoNacimiento: deCatalogo(deptos, crudo.departamentoNacimiento),
+    });
+
+    this.formHojaDeVida2.patchValue({
+      ciudad: deCatalogo(this.ciudadesResidencia, crudo.ciudad),
+      municipioExpedicionCC: deCatalogo(this.ciudadesExpedicionCC, crudo.municipioExpedicionCC),
+      municipioNacimiento: deCatalogo(this.ciudadesNacimiento, crudo.municipioNacimiento),
+    });
+  }
+
+  /**
+   * Normaliza a `YYYY-MM-DD`, que es lo que espera `fecha_expedicion`. Se usa la fecha
+   * LOCAL y no `toISOString()`, que convierte a UTC y en Colombia (UTC-5) devolvía el día
+   * anterior para cualquier fecha elegida antes de las 7 p. m.
+   */
+  private aIsoFecha(v: any): string {
+    if (!v) return '';
+    if (v instanceof Date && !isNaN(v.getTime())) {
+      const mm = String(v.getMonth() + 1).padStart(2, '0');
+      const dd = String(v.getDate()).padStart(2, '0');
+      return `${v.getFullYear()}-${mm}-${dd}`;
+    }
+    const s = String(v).trim();
+    return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.substring(0, 10) : '';
+  }
 }

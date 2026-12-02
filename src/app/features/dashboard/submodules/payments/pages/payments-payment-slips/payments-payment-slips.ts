@@ -7,6 +7,7 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatTableDataSource, MatTableModule } from '@angular/material/table';
 import { SharedModule } from '../../../../../../shared/shared-module';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { CarruselHomeComponent } from '../../../../../../shared/components/carrusel/carrusel-home.component';
 
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -16,7 +17,8 @@ import { MatTooltipModule } from '@angular/material/tooltip';
     MatIconModule,
     SharedModule,
     MatTableModule,
-    MatTooltipModule
+    MatTooltipModule,
+    CarruselHomeComponent,
   ],
   templateUrl: './payments-payment-slips.html',
   styleUrl: './payments-payment-slips.css'

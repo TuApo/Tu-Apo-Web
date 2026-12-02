@@ -3,6 +3,10 @@ import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { environment } from '../../../../environments/environment';
 import { isPlatformBrowser } from '@angular/common';
 import { firstValueFrom } from 'rxjs';
+import { leerRefresh, leerToken, revocarEnServidor } from '../../../core/security/renovacion-token';
+
+/** `refresh_token` solo llega con JWT_REFRESH_ENABLED=true en el backend (snake_case). */
+export interface LoginResponse { token: string; refresh_token?: string | null; user: any; }
 
 @Injectable({
   providedIn: 'root'
@@ -18,15 +22,54 @@ export class LoginS {
   constructor(private http: HttpClient, @Inject(PLATFORM_ID) private platformId: Object) { }
 
   // Login
-  async login(login: string, password: string): Promise<{ token: string; user: any }> {
+  async login(login: string, password: string): Promise<LoginResponse> {
     return firstValueFrom(
-      this.http.post<{ token: string; user: any }>(`${this.apiUrl}/login/`, { login, password })
+      this.http.post<LoginResponse>(`${this.apiUrl}/login/`, { login, password })
     );
   }
 
+  // ── Recuperación con código al correo principal (la misma de TesoroApp) ──────────────
+  // 2026-11-08: el login con la clave inicial (= documento) responde 403 CLAVE_INICIAL sin
+  // token, y la persona crea su clave por aquí. Los topes los pone ms-auth-admin
+  // (RecuperacionClaveFreno) y explica cada negativa en `message`.
 
+  /** Paso 1: manda el código al correo principal de la cuenta (login = correo o documento). */
+  async solicitarOtp(login: string): Promise<{ correo_enmascarado: string }> {
+    return firstValueFrom(
+      this.http.post<{ correo_enmascarado: string }>(`${this.apiUrl}/solicitar-otp/`, { login })
+    );
+  }
 
+  /** Paso 2: el código vale por un token de un solo uso para poner la clave. */
+  async verificarOtp(login: string, codigo: string): Promise<{ reset_token: string }> {
+    return firstValueFrom(
+      this.http.post<{ reset_token: string }>(`${this.apiUrl}/verificar-otp/`, { login, codigo })
+    );
+  }
+
+  /** Paso 3: clave nueva. */
+  async resetContrasena(resetToken: string, nuevaContrasena: string): Promise<void> {
+    await firstValueFrom(
+      this.http.post(`${this.apiUrl}/reset-contrasena/`, {
+        reset_token: resetToken,
+        nueva_contrasena: nuevaContrasena,
+      })
+    );
+  }
+
+  /**
+   * Cierra la sesion. Antes de borrar el equipo avisa al backend para que revoque el access
+   * token y el refresh (si no, quien los copiara los podria seguir usando hasta que vencen).
+   * La revocacion nunca bloquea la salida mas de 3 s.
+   */
   logout(): void {
+    void this.cerrarSesion();
+  }
+
+  async cerrarSesion(): Promise<void> {
+    if (isPlatformBrowser(this.platformId)) {
+      await revocarEnServidor(leerToken(), leerRefresh());
+    }
     localStorage.clear();
     window.location.href = '';
   }

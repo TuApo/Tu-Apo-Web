@@ -15,23 +15,28 @@ import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
 import Swal from 'sweetalert2';
-
-/** Proporción tipo documento (3:4 vertical) y resolución de salida. */
-const RATIO_FOTO = 3 / 4;
-const ALTO_SALIDA = 1200;
+import { FotoAceptada, RevisionFoto } from '../revision-foto/revision-foto';
+import { FotoCarnetService } from '../../services/foto-carnet/foto-carnet.service';
+import { RATIO_CARNET } from '../../services/foto-carnet/foto-carnet.util';
 
 /**
  * Captura de la foto del candidato (tipo carné): cámara frontal con guía oval
- * o archivo del dispositivo, recorte centrado 3:4 y ejemplo gráfico de cómo
- * debe verse. NO sube nada: emite el `File` al padre, que decide cuándo
- * enviarlo (la foto de biometría exige que el candidato ya exista en el
- * sistema, así que el formulario la sube al finalizar el registro).
+ * o archivo del dispositivo, y ejemplo gráfico de cómo debe verse.
+ *
+ * Desde el 27-sep la foto no se recorta a ciegas al centro: pasa por la
+ * revisión (`app-revision-foto`), que la recorta a la cara en 3:4 (600×800),
+ * le pone el fondo blanco y la manda a verificar por IA. Solo cuando la
+ * revisión la acepta se emite el `File`.
+ *
+ * NO sube nada: emite el `File` al padre, que decide cuándo enviarlo (la foto
+ * de biometría exige que el candidato ya exista en el sistema, así que el
+ * formulario la sube al finalizar el registro).
  */
 @Component({
   selector: 'app-captura-foto',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, MatIconModule, MatButtonModule],
+  imports: [CommonModule, MatIconModule, MatButtonModule, RevisionFoto],
   templateUrl: './captura-foto.html',
   styleUrl: './captura-foto.css',
 })
@@ -48,7 +53,7 @@ export class CapturaFoto implements OnDestroy {
   /** File listo (o null si se repite/limpia). El padre lo sube cuando toque. */
   @Output() archivoListo = new EventEmitter<File | null>();
 
-  readonly ratioFoto = RATIO_FOTO;
+  readonly ratioFoto = RATIO_CARNET;
 
   private readonly isBrowser: boolean;
 
@@ -60,6 +65,11 @@ export class CapturaFoto implements OnDestroy {
   videoRatio = 3 / 4;
   procesando = false;
 
+  /** Captura en revisión (recorte + fondo blanco + IA); null = sin revisión abierta. */
+  enRevision: HTMLCanvasElement | HTMLImageElement | null = null;
+  /** De dónde vino la captura en revisión: "Volver a tomar" repite por la misma vía. */
+  private origenRevision: 'camara' | 'archivo' = 'camara';
+
   /** La cámara frontal se ve en espejo (como un espejo real) pero la foto se
    *  guarda SIN espejo, que es como quedan las fotos de documento. */
   espejo = true;
@@ -69,6 +79,7 @@ export class CapturaFoto implements OnDestroy {
   constructor(
     private cdr: ChangeDetectorRef,
     @Inject(PLATFORM_ID) platformId: Object,
+    private fotoCarnet: FotoCarnetService,
   ) {
     this.isBrowser = isPlatformBrowser(platformId);
   }
@@ -89,6 +100,8 @@ export class CapturaFoto implements OnDestroy {
     this.visorAbierto = true;
     this.camaraLista = false;
     this.cdr.markForCheck();
+    // Los modelos del recorte y del fondo blanco bajan mientras la persona se acomoda.
+    this.fotoCarnet.precargar();
 
     try {
       this.apagarCamara();
@@ -148,7 +161,11 @@ export class CapturaFoto implements OnDestroy {
     this.camaraLista = false;
   }
 
-  /** Recorta el centro del fotograma a 3:4 (lo que enmarca la guía). */
+  /**
+   * Congela el fotograma COMPLETO y lo pasa a la revisión, que recorta a la cara
+   * (ya no se recorta a ciegas el centro: si la persona quedaba corrida, la cara
+   * salía cortada).
+   */
   async tomarFoto(): Promise<void> {
     const video = this.videoRef?.nativeElement;
     if (!video || !video.videoWidth) return;
@@ -157,34 +174,17 @@ export class CapturaFoto implements OnDestroy {
     this.cdr.markForCheck();
 
     try {
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
-
-      let rh = vh;
-      let rw = rh * RATIO_FOTO;
-      if (rw > vw) {
-        rw = vw;
-        rh = rw / RATIO_FOTO;
-      }
-      const rx = (vw - rw) / 2;
-      const ry = (vh - rh) / 2;
-
-      const salidaH = Math.min(ALTO_SALIDA, Math.round(rh));
-      const salidaW = Math.round(salidaH * RATIO_FOTO);
-
       const canvas = document.createElement('canvas');
-      canvas.width = salidaW;
-      canvas.height = salidaH;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('canvas no disponible');
-      ctx.imageSmoothingQuality = 'high';
       // Sin espejo: la vista previa en vivo se espeja solo con CSS.
-      ctx.drawImage(video, rx, ry, rw, rh, 0, 0, salidaW, salidaH);
-
-      await this.emitirDesdeCanvas(canvas);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
       this.apagarCamara();
       this.visorAbierto = false;
+      this.abrirRevision(canvas, 'camara');
     } catch (e) {
       console.error('[captura-foto] captura:', e);
       Swal.fire('Error', 'No se pudo tomar la foto. Intente de nuevo.', 'error');
@@ -216,29 +216,9 @@ export class CapturaFoto implements OnDestroy {
     this.cdr.markForCheck();
 
     try {
+      // Mismo camino que la cámara: recorte a la cara, fondo blanco y verificación.
       const img = await this.cargarImagen(file);
-      // Recorte centrado a 3:4, igual que la cámara.
-      let rh = img.height;
-      let rw = rh * RATIO_FOTO;
-      if (rw > img.width) {
-        rw = img.width;
-        rh = rw / RATIO_FOTO;
-      }
-      const rx = (img.width - rw) / 2;
-      const ry = (img.height - rh) / 2;
-
-      const salidaH = Math.min(ALTO_SALIDA, Math.round(rh));
-      const salidaW = Math.round(salidaH * RATIO_FOTO);
-
-      const canvas = document.createElement('canvas');
-      canvas.width = salidaW;
-      canvas.height = salidaH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('canvas no disponible');
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, rx, ry, rw, rh, 0, 0, salidaW, salidaH);
-
-      await this.emitirDesdeCanvas(canvas);
+      this.abrirRevision(img, 'archivo');
     } catch (e) {
       console.error('[captura-foto] archivo:', e);
       Swal.fire('Error', 'No se pudo leer la imagen.', 'error');
@@ -258,16 +238,33 @@ export class CapturaFoto implements OnDestroy {
     });
   }
 
-  private emitirDesdeCanvas(canvas: HTMLCanvasElement): Promise<void> {
-    return new Promise((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (!blob) { reject(new Error('sin blob')); return; }
-        this.preview = canvas.toDataURL('image/jpeg', 0.9);
-        const nombre = `foto_${String(this.cedula || '').trim() || 'candidato'}.jpg`;
-        this.archivoListo.emit(new File([blob], nombre, { type: 'image/jpeg' }));
-        resolve();
-      }, 'image/jpeg', 0.9);
-    });
+  // ───────────────────── Revisión (recorte + fondo blanco + IA) ─────────────────────
+
+  private abrirRevision(fuente: HTMLCanvasElement | HTMLImageElement, origen: 'camara' | 'archivo'): void {
+    this.origenRevision = origen;
+    this.enRevision = fuente;
+    this.cdr.markForCheck();
+  }
+
+  /** La revisión la dio por buena (o dejó pasar porque la IA no respondió). */
+  onFotoAceptada(ev: FotoAceptada): void {
+    this.enRevision = null;
+    this.preview = ev.dataUrl;
+    this.archivoListo.emit(ev.archivo);
+    this.cdr.markForCheck();
+  }
+
+  /** "Volver a tomar": por la misma vía por la que llegó (cámara o archivo). */
+  onRepetirRevision(): void {
+    this.enRevision = null;
+    this.cdr.markForCheck();
+    if (this.origenRevision === 'archivo') this.pedirArchivo();
+    else void this.abrirCamara();
+  }
+
+  onCancelarRevision(): void {
+    this.enRevision = null;
+    this.cdr.markForCheck();
   }
 
   repetir(): void {

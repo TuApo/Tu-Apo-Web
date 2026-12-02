@@ -8,6 +8,8 @@
       <!--
       <img src="logo/FOMAGMesa-de-trabajo-34@2x.png" />
       -->
+      @switch (paso()) {
+      @case ('login') {
       <h2>¡Bienvenido a Tu Apo Web!</h2>
       <h3>¡Mantén tus datos seguros!</h3>
 
@@ -41,6 +43,56 @@
           Iniciar sesión
         </button>
       </form>
+      }
+
+      <!-- 2026-11-08: la clave inicial (= documento) ya no abre sesión: código al correo y clave nueva. -->
+      @case ('codigo') {
+      <h2>Cree una clave nueva</h2>
+      <h3>Su clave inicial (su número de documento) ya no sirve para entrar.</h3>
+      <p class="paso-texto">Enviamos un código de 6 dígitos a <strong>{{ correoEnmascarado() }}</strong>. Vence en 15 minutos.</p>
+
+      <form [formGroup]="codigoForm" (ngSubmit)="verificarCodigo()" class="form" autocomplete="off">
+        <mat-form-field class="textbox" appearance="outline">
+          <mat-label>Código del correo</mat-label>
+          <input matInput type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code"
+                 formControlName="codigo" required />
+          @if (codigoForm.get('codigo')?.touched && codigoForm.get('codigo')?.invalid) {
+            <mat-error>El código tiene 6 dígitos.</mat-error>
+          }
+        </mat-form-field>
+
+        <button mat-flat-button color="primary" type="submit" [disabled]="codigoForm.invalid || enviando()">
+          Verificar código
+        </button>
+      </form>
+      <button mat-button type="button" class="paso-enlace" (click)="reenviarCodigo()" [disabled]="enviando()">¿No le llegó? Reenviar código</button>
+      <button mat-button type="button" class="paso-enlace" (click)="volverAlLogin()">← Volver al inicio de sesión</button>
+      }
+
+      @case ('clave') {
+      <h2>Cree su clave</h2>
+      <h3>Escriba la clave que quiera usar. No puede ser su número de documento.</h3>
+
+      <form [formGroup]="claveForm" (ngSubmit)="guardarClave()" class="form" autocomplete="off">
+        <mat-form-field class="textbox" appearance="outline">
+          <mat-label>Clave nueva</mat-label>
+          <input matInput type="password" formControlName="clave" autocomplete="new-password" required />
+        </mat-form-field>
+        <mat-form-field class="textbox" appearance="outline">
+          <mat-label>Confirme la clave</mat-label>
+          <input matInput type="password" formControlName="confirmar" autocomplete="new-password" required />
+        </mat-form-field>
+        @if (claveForm.get('confirmar')?.touched && claveForm.hasError('distintas')) {
+          <p class="paso-error">Las claves no coinciden.</p>
+        }
+
+        <button mat-flat-button color="primary" type="submit" [disabled]="claveForm.invalid || enviando()">
+          Guardar y entrar
+        </button>
+      </form>
+      <button mat-button type="button" class="paso-enlace" (click)="volverAlLogin()">← Cancelar y volver al inicio de sesión</button>
+      }
+      }
       <!--
       <a href="#">¿Olvidaste tu contraseña?</a>
       <p class="footer">¿No tienes una cuenta? <a href="#">¡Regístrate!</a></p>

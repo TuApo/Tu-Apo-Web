@@ -1,0 +1,56 @@
+.volver {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: #52697a; text-decoration: none; font-size: .88rem;
+}
+.volver:hover { color: #194262; }
+.volver mat-icon { font-size: 16px; width: 16px; height: 16px; }
+
+.titulo-menor { font-size: .95rem; color: #194262; margin: 0 0 8px; }
+
+/* Dos columnas: elegir a la izquierda, ver lo elegido a la derecha. Se apilan en
+   pantallas estrechas para no obligar a hacer scroll horizontal. */
+.dos-columnas {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(280px, 1.2fr);
+  gap: 24px;
+}
+@media (max-width: 900px) { .dos-columnas { grid-template-columns: 1fr; } }
+
+.lista-valores {
+  list-style: none; margin: 0; padding: 0;
+  max-height: 340px; overflow-y: auto;
+  border: 1px solid #e2eaf0; border-radius: 8px;
+}
+.lista-valores li { border-bottom: 1px solid #f0f4f7; }
+.lista-valores li:last-child { border-bottom: none; }
+.lista-valores label {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; cursor: pointer; font-size: .9rem;
+}
+.lista-valores label:hover { background: #f6fafd; }
+.valor-nombre { flex: 1; }
+/* El conteo con teléfono va al lado del valor a propósito: es el número que de
+   verdad importa al elegir, y verlo después de mandar es tarde. */
+.valor-conteo { font-size: .8rem; color: #52697a; white-space: nowrap; }
+
+.criterio {
+  border: 1px solid #dfe8ee; border-radius: 8px;
+  padding: 8px 10px; margin-bottom: 8px; background: #fafcfd;
+}
+.criterio-cabecera { display: flex; align-items: center; justify-content: space-between; }
+.criterio-linea { font-size: .85rem; margin-bottom: 2px; }
+
+.quitar {
+  border: none; background: none; cursor: pointer; color: #7b8f9d;
+  display: inline-flex; padding: 2px;
+}
+.quitar:hover { color: #a4262c; }
+.quitar mat-icon { font-size: 16px; width: 16px; height: 16px; }
+
+.fichas { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ficha {
+  background: #eaf3fb; color: #194262;
+  border-radius: 999px; padding: 2px 9px; font-size: .8rem;
+}
+
+.cifras-previa { margin-top: 14px; }

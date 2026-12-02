@@ -40,6 +40,20 @@ export interface ListOptions {
   search?: string;       // ej: cédula
 }
 
+/**
+ * Cuerpo de solicitar-otp / verificar-otp (ms-auth-admin).
+ *
+ * <p>23-nov-2026: ms-auth-admin lee el JSON en snake_case (`tuapo.json.snake-case`), así que el
+ * `numeroDocumento` que se mandaba llegaba NULO: se buscaba solo por el correo. Con un correo que
+ * estaba en dos fichas salía «Ese correo lo usan varias personas» aunque se escribiera el documento,
+ * y con solo el documento respondía 400. Va `numero_documento`; `numeroDocumento` se deja por si
+ * algún día el servicio vuelve a camelCase (Jackson ignora la clave que no conoce).
+ */
+export function cuerpoAcceso(numeroDocumento: string, correo: string): Record<string, string> {
+  const doc = (numeroDocumento ?? '').trim();
+  return { numero_documento: doc, numeroDocumento: doc, correo: (correo ?? '').trim() };
+}
+
 /** Servicio de candidato/biometría */
 @Injectable({ providedIn: 'root' })
 export class CandidatoNewS {
@@ -149,16 +163,116 @@ export class CandidatoNewS {
   // CANDIDATO
   // =========================================================
   /**
-   * Versión PATH:
-   * GET /candidatos/by-document/<numero_documento>?full=1
+   * GET /candidatos/prefill-by-document — la vía ANÓNIMA para los formularios públicos.
+   *
+   * Exige documento + fecha de expedición: la fecha es el segundo factor de titularidad,
+   * y sin ella el backend responde 404 sin distinguir "no existe" de "no coincide" (no
+   * deja enumerar cédulas registradas).
+   *
+   * `incluirBiometria` trae firma/foto/huella como data: URI dentro de la misma respuesta.
+   * Pedirla solo cuando se vaya a pintar la imagen — una huella ronda los 300 KB.
    */
-  getCandidatoPorDocumento(numeroDocumento: string, full = false) {
-    const safe = encodeURIComponent((numeroDocumento ?? '').trim());
-    let params = new HttpParams();
-    if (full) params = params.set('full', '1');
+  getPrefillPorDocumento(
+    tipoDoc: string,
+    numeroDocumento: string,
+    fechaExpedicion: string,
+    incluirBiometria = false
+  ) {
+    let params = new HttpParams()
+      .set('tipo_doc', (tipoDoc ?? '').trim())
+      .set('numero_documento', (numeroDocumento ?? '').trim())
+      .set('fecha_expedicion', (fechaExpedicion ?? '').trim());
+    if (incluirBiometria) params = params.set('incluir_biometria', '1');
 
     return this.http
-      .get<any>(this.url(`candidatos/by-document/${safe}`), { params })
+      .get<any>(this.url('candidatos/prefill-by-document/'), { params })
       .pipe(this.handle$());
   }
+
+  // =========================================================
+  // ACCESO POR CÓDIGO AL CORREO
+  // =========================================================
+  /**
+   * Pide un código de acceso al correo registrado del candidato.
+   *
+   * `registrado` dice si el par (documento, correo) corresponde a alguien ya registrado, y es
+   * lo que permite resolver el paso con un solo botón. `enviado` es distinto: se puede estar
+   * registrado sin que salga código nuevo (ya se mandaron tres, o falló el envío); en ese caso
+   * el anterior sigue sirviendo.
+   */
+  solicitarCodigoAcceso(numeroDocumento: string, correo: string) {
+    return this.http.post<{
+      enviado: boolean; registrado: boolean; mensaje: string;
+      /** Solo si `registrado`: buzón (enmascarado) al que salió el código. */
+      correo?: string;
+      /**
+       * Por qué no salió código: 'no_existe' | 'ambiguo' | 'sin_correo' | 'limite' | 'envio'.
+       * Se ramifica sobre ESTO y no sobre `mensaje`: la frase la puede reescribir cualquiera.
+       */
+      motivo?: string;
+      /** Cuando se encontró a la persona: "Su inscripción fue hace 2 años. Le invitamos…". */
+      invitacion?: string;
+      /** Antigüedad gruesa ("3 meses", "2 años"); no viene si la fecha no es fiable. */
+      inscrito_hace?: string;
+      formulario_completo?: boolean;
+    }>(
+      `${environment.apiUrl}/api/v1/auth/candidato/solicitar-otp`,
+      cuerpoAcceso(numeroDocumento, correo),
+    );
+  }
+
+  /** Canjea el código por un token de acceso. 401 si no sirve, sin decir por qué. */
+  verificarCodigoAcceso(numeroDocumento: string, correo: string, codigo: string) {
+    return this.http.post<{ ok: boolean; token_acceso: string; candidato_id: number; minutos_validez: number }>(
+      `${environment.apiUrl}/api/v1/auth/candidato/verificar-otp`,
+      { ...cuerpoAcceso(numeroDocumento, correo), codigo: (codigo ?? '').trim() },
+    );
+  }
+
+  /**
+   * Precarga con el token de acceso. Devuelve la MISMA forma que `getPrefillPorDocumento`
+   * —el backend comparte la proyección— así que se aplica con el mismo mapeo.
+   */
+  getPrefillPorToken(token: string, incluirBiometria = false) {
+    let params = new HttpParams().set('token', (token ?? '').trim());
+    if (incluirBiometria) params = params.set('incluir_biometria', '1');
+    return this.http
+      .get<any>(this.url('candidatos/prefill-by-token/'), { params })
+      .pipe(this.handle$());
+  }
+
+  /**
+   * GET /candidatos/prefill-by-token/archivos — foto de perfil, caras del documento y hoja de vida
+   * que la ficha YA tiene, aunque las haya subido la oficina (Escáner de documento, 18-nov-2026).
+   *
+   * Con `token` (código al correo) o `clave` (la sesión del formulario que creó la ficha) trae
+   * las imágenes (`con_imagenes: true`); solo con el documento dice si están, sin imagen.
+   * `grupo` baja solo las del paso: 'foto' | 'identidad'.
+   */
+  getArchivosFicha(q: {
+    tipoDoc: string; numeroDocumento: string; grupo: 'foto' | 'identidad';
+    token?: string | null; clave?: string | null;
+  }) {
+    let params = new HttpParams()
+      .set('tipo_doc', (q.tipoDoc ?? '').trim())
+      .set('numero_documento', (q.numeroDocumento ?? '').trim())
+      .set('grupo', q.grupo);
+    if (q.token) params = params.set('token', q.token.trim());
+    if (q.clave) params = params.set('clave', q.clave.trim());
+    return this.http
+      .get<ArchivosFicha>(this.url('candidatos/prefill-by-token/archivos/'), { params })
+      .pipe(this.handle$());
+  }
+}
+
+/** Respuesta de `getArchivosFicha`. `file_url` y `document_id` solo con `con_imagenes`. */
+export interface ArchivoFicha { cargado: boolean; document_id: number | null; file_url: string | null; }
+export interface ArchivosFicha {
+  con_imagenes: boolean;
+  tipo_doc?: string;
+  numero_documento?: string;
+  foto: ArchivoFicha;
+  cedula_frente: ArchivoFicha;
+  cedula_reverso: ArchivoFicha;
+  hoja_vida: { cargado: boolean; nombre: string | null };
 }

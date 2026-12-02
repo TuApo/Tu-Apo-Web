@@ -1,9 +1,10 @@
 import {  Component , ChangeDetectionStrategy } from '@angular/core';
+import { CarruselHomeComponent } from '../../../../shared/components/carrusel/carrusel-home.component';
 
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-home',
-  imports: [],
+  imports: [CarruselHomeComponent],
   templateUrl: './home.html',
   styleUrl: './home.css'
 } )

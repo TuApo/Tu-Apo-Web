@@ -4,7 +4,6 @@ import { SharedModule } from '../../../../../../shared/shared-module';
 import Swal from 'sweetalert2';
 import { HttpClient } from '@angular/common/http';
 import { FormGroup, FormControl, Validators } from '@angular/forms';
-import { CandidateS } from '../../../../../../shared/services/candidate-s/candidate-s';
 import { TransferEpsS } from '../../services/transfer-eps-s/transfer-eps-s';
 
 @Component({
@@ -27,7 +26,6 @@ export class FormTransferRequest implements OnInit {
 
   constructor(
     private http: HttpClient,
-    private candidateService: CandidateS,
     private transferEpsService: TransferEpsS,
     private titleService: Title,
     private metaService: Meta
@@ -96,23 +94,13 @@ export class FormTransferRequest implements OnInit {
       return;
     }
 
-    const cedula = this.formtraslados.get('numero_cedula')?.value;
-
-    // Usar el servicio CandidateS
-    this.candidateService.buscarCandidatoPorCedula(cedula).subscribe({
-      next: (response) => {
-        // El usuario existe, procede con el traslado
-        this.enviarDatos();
-      },
-      error: (error) => {
-        Swal.fire({
-          icon: 'error',
-          title: 'Error',
-          text: 'El usuario no existe, por favor verifique el número de cédula o inscríbase en la plataforma.',
-        });
-      }
-    });
-
+    // Antes se comprobaba aquí que la cédula existiera, llamando a
+    // /contratacion/buscarCandidato/{cedula}. Esa ruta devuelve la ficha COMPLETA del
+    // candidato y no es anónima: desde este formulario público daba 401, y el catch
+    // mostraba "el usuario no existe" a todo el mundo — el formulario llevaba tiempo sin
+    // poder enviarse. La comprobación se movió al backend, dentro de la propia creación
+    // del traslado, que es donde puede hacerse sin exponer el expediente de nadie.
+    this.enviarDatos();
   }
 
   enviarDatos(): void {
@@ -137,21 +125,31 @@ export class FormTransferRequest implements OnInit {
     }
 
     this.transferEpsService.enviarSolicitudTraslado(formData).subscribe({
-      next: () => {
+      next: (resp: any) => {
         Swal.close();
+        // No todo 2xx es una solicitud nueva. Cuando ya hay una del mismo mes para esa
+        // cédula y EPS, el backend responde 200 con un `message` explicándolo y NO crea
+        // nada; antes se ignoraba la respuesta y se decía "enviada correctamente" igual,
+        // así que la persona creía haber radicado una segunda solicitud que nunca existió.
+        // `codigo_traslado` solo viene cuando de verdad se creó.
+        const creada = resp?.codigo_traslado != null;
         Swal.fire({
-          icon: 'success',
-          title: 'Solicitud enviada',
-          text: 'Su solicitud de traslado ha sido enviada correctamente.'
+          icon: creada ? 'success' : 'info',
+          title: creada ? 'Solicitud enviada' : 'Ya tienes una solicitud en curso',
+          text: resp?.message || 'Su solicitud de traslado ha sido enviada correctamente.'
         });
       },
       error: (error) => {
         Swal.close();
-        Swal.fire({
-          icon: 'error',
-          title: 'Error',
-          text: 'Recuerde que solo se puede hacer una solicitud a la vez.'
-        });
+        // El mensaje sale del backend, que es quien sabe qué pasó: cédula no registrada
+        // (404), datos incompletos (400) o una solicitud repetida. Antes se respondía
+        // siempre "solo se puede hacer una solicitud a la vez", que era falso en casi
+        // todos los casos y dejaba a la persona sin saber qué corregir.
+        const msg: string =
+          error?.error?.error ||
+          error?.error?.message ||
+          'No fue posible enviar la solicitud. Intenta de nuevo en unos minutos.';
+        Swal.fire({ icon: 'error', title: 'No se pudo enviar', text: msg });
       }
     });
   }

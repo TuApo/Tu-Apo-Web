@@ -1,0 +1,95 @@
+<div class="rf-capa" [style.--rf-acento]="acento()" (keydown.escape)="cancelar.emit()">
+  <section #tarjeta class="rf-tarjeta" role="dialog" aria-modal="true" aria-labelledby="rf-titulo" tabindex="-1">
+    <header class="rf-cab">
+      <h2 id="rf-titulo">{{ titulo() }}</h2>
+      <button type="button" class="rf-cerrar" (click)="cancelar.emit()" aria-label="Cerrar sin guardar la foto">×</button>
+    </header>
+
+    <div class="rf-cuerpo">
+      <figure class="rf-foto"
+        [class.rf-ok]="fase() === 'resultado' && verif()?.estado === 'apta'"
+        [class.rf-mal]="fase() === 'error' || (fase() === 'resultado' && verif()?.estado === 'no_apta')">
+        @if (foto(); as f) {
+          <img [src]="f.dataUrl" alt="Su foto recortada, lista para revisar" />
+        } @else {
+          <div class="rf-esqueleto" aria-hidden="true"><span class="rf-girando"></span></div>
+        }
+        @if (fase() === 'verificando') { <span class="rf-barrido" aria-hidden="true"></span> }
+      </figure>
+
+      <div class="rf-lado">
+        <ol class="rf-pasos">
+          <li [attr.data-estado]="estadoPaso('recorte')"><span class="rf-marca" aria-hidden="true"></span>Recorte a su cara</li>
+          <li [attr.data-estado]="estadoPaso('fondo')"><span class="rf-marca" aria-hidden="true"></span>Fondo blanco</li>
+          <li [attr.data-estado]="estadoPaso('ia')"><span class="rf-marca" aria-hidden="true"></span>Revisión automática</li>
+        </ol>
+
+        <div class="rf-mensaje" aria-live="polite">
+          @switch (fase()) {
+            @case ('procesando') {
+              <p>Estamos recortando su foto y poniéndole el fondo blanco…</p>
+              <p class="rf-nota">La primera vez puede tardar unos segundos mientras se prepara.</p>
+            }
+            @case ('verificando') {
+              <p>Revisando que su foto cumpla los requisitos…</p>
+            }
+            @case ('error') {
+              <p class="rf-texto-mal">{{ errorLocal() }}</p>
+            }
+            @case ('resultado') {
+              @switch (verif()?.estado) {
+                @case ('apta') {
+                  <p class="rf-texto-ok">Su foto cumple los requisitos. Ya puede continuar.</p>
+                }
+                @case ('no_apta') {
+                  <p class="rf-texto-mal">La revisión encontró esto:</p>
+                  <ul class="rf-motivos">
+                    @for (m of verif()?.motivos ?? []; track $index) { <li>{{ m }}</li> }
+                  </ul>
+                  @if (consejosIA().length) {
+                    <div class="rf-consejos-ia">
+                      <strong>Para que salga bien esta vez:</strong>
+                      <ul>@for (c of consejosIA(); track $index) { <li>{{ c }}</li> }</ul>
+                    </div>
+                  } @else {
+                    <p class="rf-nota">Tómela de nuevo con "Volver a tomar".</p>
+                  }
+                }
+                @case ('espera') {
+                  <p>Hay muchas fotos revisándose en este momento. Espere unos segundos y vuelva a intentar.</p>
+                }
+                @default {
+                  <p class="rf-texto-aviso">No pudimos revisar la foto automáticamente en este momento.</p>
+                  <p class="rf-nota">Puede continuar si es una foto de carné: de frente, cabeza y hombros, seria, sin gorra, gafas oscuras ni objetos.</p>
+                }
+              }
+            }
+          }
+        </div>
+
+        @if (consejos().length && fase() === 'resultado') {
+          <div class="rf-consejos">
+            <strong>Consejos para la próxima:</strong>
+            <ul>@for (c of consejos(); track $index) { <li>{{ c }}</li> }</ul>
+          </div>
+        }
+      </div>
+    </div>
+
+    <footer class="rf-acciones">
+      <button type="button" class="rf-btn rf-sec" [disabled]="fase() === 'procesando'" (click)="repetir.emit()">
+        Volver a tomar
+      </button>
+      @if (fase() === 'resultado' && verif()?.estado === 'espera') {
+        <button type="button" class="rf-btn rf-pri" [disabled]="cuenta() > 0" (click)="reintentar()">
+          {{ cuenta() > 0 ? 'Reintentar en ' + cuenta() + ' s' : 'Reintentar' }}
+        </button>
+      } @else {
+        <button type="button" class="rf-btn rf-pri" [disabled]="!puedeContinuar()" (click)="continuar()">
+          @if (fase() === 'procesando' || fase() === 'verificando') { <span class="rf-girando rf-chico" aria-hidden="true"></span> }
+          {{ textoContinuar() }}
+        </button>
+      }
+    </footer>
+  </section>
+</div>

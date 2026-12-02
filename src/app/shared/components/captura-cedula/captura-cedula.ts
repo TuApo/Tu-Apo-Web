@@ -73,6 +73,9 @@ export class CapturaCedula implements OnDestroy {
   /** Cédula bajo la que se archiva el PDF. Sin ella la captura queda bloqueada. */
   @Input() cedula = '';
 
+  /** Tipo de documento de la persona (CC, PPT, CE…): ADR-010, el expediente es (tipo, número). */
+  @Input() tipoDocumento: string | null | undefined = null;
+
   /** Se emite cuando el PDF quedó guardado en el expediente. */
   @Output() guardado = new EventEmitter<void>();
 
@@ -193,7 +196,10 @@ export class CapturaCedula implements OnDestroy {
 
   private mensajeErrorCamara(e: any): string {
     const n = String(e?.name || '');
-    if (n === 'NotAllowedError') return 'Usted bloqueó el permiso de la cámara. Actívelo en el candado de la barra de direcciones y vuelva a intentar.';
+    // NotAllowedError también salta cuando el permiso del sitio está concedido
+    // pero algo por encima lo niega (privacidad de cámara del sistema operativo;
+    // ya pasó con el Permissions-Policy del borde). No culpar solo al candado.
+    if (n === 'NotAllowedError') return 'El navegador no permitió usar la cámara. Revise el candado de la barra de direcciones y, si ahí ya aparece permitida, la privacidad de cámara del sistema (en Windows: Configuración → Privacidad y seguridad → Cámara).';
     if (n === 'NotFoundError') return 'Este dispositivo no tiene una cámara disponible.';
     if (n === 'NotReadableError') return 'La cámara está siendo usada por otra aplicación. Ciérrela e intente de nuevo.';
     return 'Revise que el navegador tenga permiso para usar la cámara.';
@@ -510,7 +516,8 @@ export class CapturaCedula implements OnDestroy {
 
       Swal.fire({ title: 'Guardando...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
       await firstValueFrom(
-        this.documentos.guardarDocumento(this.nombreArchivo(), this.cedulaLimpia, TIPO_DOCUMENTAL_CEDULA, file)
+        this.documentos.guardarDocumento(this.nombreArchivo(), this.cedulaLimpia, TIPO_DOCUMENTAL_CEDULA, file,
+          undefined, this.tipoDocumento)
       );
 
       this.guardadoOk = true;

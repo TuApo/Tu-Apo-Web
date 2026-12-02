@@ -240,17 +240,46 @@ export class ParametrizacionS {
 
     const a = this.toBoolParam(activo);
 
-    // POST recomendado (no te limita por tamaño de URL)
-    const body: any = { tablas: codes };
-    if (a !== undefined) body.activo = (a === 'true' || a === '1');
+    // GET: el backend Java (MetaController) solo mapea GET en /valores/bulk.
+    // Son ~22 códigos, la URL queda corta. `activo` se ignora en el servidor
+    // (el llamador ya filtra por i.activo en el cliente).
+    let params = new HttpParams().set('tablas', codes.join(','));
+    if (a !== undefined) params = params.set('activo', a);
 
-    return this.http.post<BulkValoresResponse>(url, body).pipe(
+    return this.http.get<BulkValoresResponse>(url, { params }).pipe(
       map((resp: any) => ({
         results: resp?.results ?? {},
         counts: resp?.counts ?? {},
         missing: Array.isArray(resp?.missing) ? resp.missing : [],
       })),
       catchError(this.safe<BulkValoresResponse>({ results: {}, counts: {}, missing: codes }))
+    );
+  }
+
+  /**
+   * Tipos de identificación (CC / CE / PPT) ya desempacados de `datos` y ordenados.
+   *
+   * Los formularios públicos que buscan por `prefill-by-document` necesitan mandar
+   * `tipo_doc`, y tiene que ser EL MISMO catálogo que usa el formulario de contratación
+   * al registrar: si acá se escribiera una lista aparte, un candidato registrado como
+   * PPT no se encontraría nunca. Si el catálogo no responde, se devuelve CC sola, que
+   * cubre a la enorme mayoría y deja el formulario utilizable.
+   */
+  tiposIdentificacion(): Observable<{ codigo: string; descripcion: string }[]> {
+    const FALLBACK = [{ codigo: 'CC', descripcion: 'Cédula de Ciudadanía (CC)' }];
+    return this.bulkValores(['TIPOS_IDENTIFICACION'], true).pipe(
+      map(resp => {
+        const items = (resp?.results as any)?.['TIPOS_IDENTIFICACION'] ?? [];
+        const out = items
+          .filter((i: any) => i?.activo !== false)
+          .map((i: any) => ({
+            codigo: String(i?.datos?.codigo ?? '').trim(),
+            descripcion: String(i?.datos?.descripcion ?? i?.datos?.codigo ?? '').trim(),
+          }))
+          .filter((x: any) => x.codigo);
+        return out.length ? out : FALLBACK;
+      }),
+      catchError(() => of(FALLBACK))
     );
   }
 

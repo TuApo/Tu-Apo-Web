@@ -1,0 +1,34 @@
+.volver {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: #52697a; text-decoration: none; font-size: .88rem; margin-bottom: 4px;
+}
+.volver:hover { color: #194262; }
+.volver mat-icon { font-size: 16px; width: 16px; height: 16px; }
+
+/* El mensaje se muestra tal cual va a salir, saltos de línea incluidos: es lo que
+   permite pillar un doble espacio o una variable mal escrita antes de mandarlo. */
+.vista-mensaje {
+  background: #f6f9fb;
+  border: 1px solid #e2eaf0;
+  border-left: 3px solid #194262;
+  border-radius: 8px;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: .95rem;
+  line-height: 1.5;
+  margin: 0 0 8px;
+}
+
+.acciones-campana { margin-bottom: 16px; }
+
+.campo-en-linea { margin: 0; }
+.campo-en-linea select { min-width: 200px; }
+
+.lista-avisos { margin: 6px 0 0; padding-left: 18px; }
+.lista-avisos li { margin-bottom: 2px; }
+
+.respuesta { margin-bottom: 3px; line-height: 1.35; }
+
+.ayuda { font-size: .82rem; line-height: 1.45; }

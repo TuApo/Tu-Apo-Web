@@ -1,0 +1,2 @@
+/* La lista es clicable entera: el detalle es el sitio donde se hace todo lo demás. */
+table.tabla tbody tr:hover td { background: #f3f8fc; }

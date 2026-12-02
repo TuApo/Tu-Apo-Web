@@ -1,0 +1,139 @@
+<section class="pantalla">
+  <header class="cabecera">
+    <h1>Campañas de WhatsApp</h1>
+    <div class="acciones">
+      <button type="button" class="boton-secundario" routerLink="/dashboard/whatsapp/grupos">
+        <mat-icon>groups</mat-icon> Grupos
+      </button>
+      <button type="button" class="boton-secundario" routerLink="/dashboard/whatsapp/flota">
+        <mat-icon>smartphone</mat-icon> Flota
+      </button>
+      <button type="button" class="boton-principal" (click)="abrirFormulario()">
+        <mat-icon>add</mat-icon> Nueva campaña
+      </button>
+    </div>
+  </header>
+  <p class="subtitulo">
+    Avisos por WhatsApp a trabajadores en contratación. Los mensajes los envía la granja de
+    teléfonos; TuApo decide a quién, qué y cuándo.
+  </p>
+
+  @if (frenoDeCola(); as freno) {
+    <p class="aviso aviso-alerta">
+      <mat-icon>pause_circle</mat-icon>
+      <span>{{ freno }}</span>
+    </p>
+  }
+
+  @if (error(); as e) {
+    <p class="aviso aviso-error"><mat-icon>error_outline</mat-icon><span>{{ e }}</span></p>
+  }
+
+  @if (cola(); as c) {
+    <div class="cifras">
+      <div class="cifra">
+        <div class="valor">{{ c.disponibles }}</div>
+        <div class="etiqueta">listos para salir ahora</div>
+      </div>
+      <div class="cifra">
+        <div class="valor">{{ c.reclamados_con_lease_vivo }}</div>
+        <div class="etiqueta">en manos de la granja</div>
+      </div>
+      <div class="cifra" [class.atencion]="c.lineas_aptas === 0">
+        <div class="valor">{{ c.lineas_aptas }}</div>
+        <div class="etiqueta">líneas disponibles</div>
+      </div>
+    </div>
+  }
+
+  @if (mostrarFormulario()) {
+    <div class="panel">
+      <h2>Nueva campaña</h2>
+
+      <div class="rejilla-campos">
+        <div class="campo">
+          <label for="nombre">Nombre</label>
+          <input id="nombre" name="nombre" [(ngModel)]="nueva.nombre"
+                 placeholder="Citación finca Santa María — 8 sep">
+          <span class="ayuda">Solo lo ven ustedes.</span>
+        </div>
+        <div class="campo">
+          <label for="empresa">Firma del mensaje</label>
+          <input id="empresa" name="empresa" [(ngModel)]="nueva.empresa" placeholder="TuApo">
+          <span class="ayuda">Aparece al final. Un mensaje sin remitente parece spam.</span>
+        </div>
+      </div>
+
+      <div class="campo">
+        <label for="cuerpo">Mensaje</label>
+        <textarea id="cuerpo" name="cuerpo" [(ngModel)]="nueva.cuerpo"
+                  [placeholder]="ejemploMensaje"></textarea>
+        <span class="ayuda">
+          Variables disponibles:
+          @for (v of variables; track v) {
+            <code class="mono">{{ conLlaves(v) }}</code>@if (!$last) {, }
+          }
+          <br>
+          Si a alguien le falta el valor de una variable que uses, se le omite del envío
+          en vez de mandarle el mensaje con un hueco.
+        </span>
+      </div>
+
+      <div class="campo">
+        <label for="baja">Instrucción de baja</label>
+        <input id="baja" name="baja" [(ngModel)]="nueva.texto_baja">
+        <span class="ayuda">Va en todos los mensajes. Quien responda “BAJA” deja de recibirlos.</span>
+      </div>
+
+      <div class="acciones">
+        <button type="button" class="boton-principal" (click)="crear()" [disabled]="guardando()">
+          {{ guardando() ? 'Creando…' : 'Crear y elegir destinatarios' }}
+        </button>
+        <button type="button" class="boton-secundario" (click)="mostrarFormulario.set(false)">
+          Cancelar
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (cargando()) {
+    <p class="cargando">Cargando campañas…</p>
+  } @else if (ordenadas().length === 0) {
+    <div class="vacio">
+      <mat-icon>campaign</mat-icon>
+      <p>Todavía no hay campañas.</p>
+      <p class="tenue">Crea una y elige a quién se le manda desde un grupo.</p>
+    </div>
+  } @else {
+    <div class="panel tabla-envoltorio">
+      <table class="tabla">
+        <thead>
+          <tr>
+            <th>Campaña</th><th>Estado</th><th>Firma</th><th>Creada</th><th></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (c of ordenadas(); track c.id) {
+            <tr (click)="abrir(c)" style="cursor:pointer">
+              <td>
+                <strong>{{ c.nombre }}</strong>
+                @if (c.duplicada_de) {
+                  <div class="tenue" style="font-size:.8rem">réplica de otra campaña</div>
+                }
+              </td>
+              <td><span class="estado" [class]="clase(c)">{{ c.estado }}</span></td>
+              <td>{{ c.empresa }}</td>
+              <td class="tenue">{{ c.created_at | date:'dd/MM/yy HH:mm' }}</td>
+              <td>
+                <button type="button" class="boton-secundario" (click)="duplicar(c, $event)"
+                        title="Crea una copia en borrador para volver a mandar">
+                  <mat-icon>content_copy</mat-icon> Replicar
+                </button>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+</section>

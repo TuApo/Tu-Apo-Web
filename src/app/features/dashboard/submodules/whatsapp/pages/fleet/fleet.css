@@ -1,0 +1,15 @@
+.volver {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: #52697a; text-decoration: none; font-size: .88rem;
+}
+.volver:hover { color: #194262; }
+.volver mat-icon { font-size: 16px; width: 16px; height: 16px; }
+
+.ayuda { font-size: .85rem; line-height: 1.5; margin: 0 0 12px; }
+
+.lista-revision { list-style: none; margin: 0; padding: 0; }
+.lista-revision li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 0; border-bottom: 1px solid #f0f4f7;
+}
+.lista-revision li:last-child { border-bottom: none; }

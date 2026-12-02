@@ -41,6 +41,8 @@ import Swal from 'sweetalert2';
 import { firstValueFrom, map, Observable, startWith } from 'rxjs';
 
 import { SharedModule } from '../../../../../../shared/shared-module';
+import { OficinasSeleccionService } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.service';
+import { OpcionesOficina } from '../../../../../../shared/services/oficinas-seleccion/oficinas-seleccion.util';
 import { LoginS } from '../../../../../auth/service/login-s';
 
 import colombia from '../../../../../../data/colombia.json';
@@ -260,31 +262,34 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
 
   sexos: any[] = ['M', 'F'];
 
-  // Fuente de verdad: gestion_admin.Sede == NUMERO_POR_OFICINA del backend
-  // (GET /gestion_contratacion/oficinas/). Toda oficina de esta lista TIENE
-  // rango de numeracion de contratos; si se agrega una que no lo tenga, el
-  // backend rechaza el guardado con 400.
-  oficinas: string[] = [
-    'ADMINISTRATIVOS',
-    'ANDES',
-    'BOSA',
-    'CARTAGENITA',
-    'FACA_PRIMERA',
-    'FACA_PRINCIPAL',
-    'FONTIBÓN',
-    'FORANEOS',
-    'FUNZA',
-    'MADRID',
-    'MONTE_VERDE',
-    'ROSAL',
-    'SOACHA',
-    'SOTAQUIRA',
-    'SUBA',
-    'TOCANCIPÁ',
-    'USME',
-    'VIRTUAL',
-    'ZIPAQUIRÁ',
-  ];
+  // Oficinas que Selección ofrece (pedido #3): GET /gestion_admin/sedes/public/?seleccion=1,
+  // con respaldo a la lista fija de siempre SIN ANDES ni MONTE_VERDE. Si el registro ya trae
+  // una oficina que no se ofrece (prefill de una ficha vieja con ANDES), se conserva.
+  private readonly oficinasSeleccion = inject(OficinasSeleccionService);
+  private readonly opcionesOficina = new OpcionesOficina();
+  get oficinas(): string[] {
+    return this.opcionesOficina.para(this.formVacante?.get('oficina')?.value);
+  }
+
+  /** Trae la lista del catálogo y, si el enlace traía ?oficina= y no se aplicó, lo reintenta. */
+  private cargarOficinas(): void {
+    this.oficinasSeleccion.nombres().pipe(takeUntilDestroyed(this.destroyRef)).subscribe((lista) => {
+      this.opcionesOficina.fijarBase(lista);
+      const raw = (this.route.snapshot.queryParamMap.get('oficina') || this.route.snapshot.queryParamMap.get('o') || '').trim();
+      if (raw && !this.lockedOffice) {
+        const norm = this.normalizeOffice(raw);
+        const match = this.opcionesOficina.lista.find((o) => this.normalizeOffice(o) === norm);
+        if (match) {
+          this.officeFromQuery = match;
+          this.lockedOffice = match;
+          this.formVacante.get('oficina')?.setValue(match, { emitEvent: false });
+          this.formVacante.get('oficina')?.disable({ emitEvent: false });
+          this.refreshSteps();
+        }
+      }
+      this.markUi();
+    });
+  }
 
   listaPosiblesRespuestasConquienVive: any[] = [
     'AMIGOS',
@@ -471,6 +476,7 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
 
   ngOnInit(): void {
     this.hydrateOfficeFromQuery();
+    this.cargarOficinas();
 
     this.loadCities();
     this.setupAutocomplete();
@@ -1192,10 +1198,12 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
     this.step6Ctrl.updateValueAndValidity({ onlySelf: true, emitEvent: false });
   }
 
-  private normalizeDocForSubmit(tipo: string, raw: any): string {
-    const digits = String(raw ?? '').replace(/\D+/g, '').trim();
-    if (!digits) return digits;
-    return tipo === 'CC' ? digits : `X${digits}`;
+  /**
+   * ADR-010: la persona es (tipo, número). El número va solo con dígitos, SIN la «X» que antes se
+   * anteponía a PPT/CE (no se vuelve a escribir); el tipo ya viaja aparte en `tipo_doc`.
+   */
+  private normalizeDocForSubmit(_tipo: string, raw: any): string {
+    return String(raw ?? '').replace(/\D+/g, '').trim();
   }
 
   private isAlreadyRegisteredError(err: any): boolean {
@@ -1375,8 +1383,13 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
       try {
         console.log('Enviando formulario con payload:', formValue);
 
-        // ✅ CAMBIO: enviar DIRECTO a crearActualizarCandidato
-        const resp: any = await firstValueFrom(this.candidateService.crearActualizarCandidato(formValue));
+        // El destino es `by-document-upsert` (ver CandidateS.crearActualizarCandidato),
+        // que espera el payload ANIDADO. Antes se mandaba el formValue plano a un CRUD
+        // crudo que además de dar 401 al candidato anónimo, descartaba en silencio todo
+        // lo que no calzara en la entidad Candidato.
+        const resp: any = await firstValueFrom(
+          this.candidateService.crearActualizarCandidato(this.aPayloadUpsert(formValue))
+        );
 
         const t = resp?.turnos as TurnosInfo | undefined;
         const numero = formValue?.numero_documento;
@@ -1527,5 +1540,99 @@ export class FormPreRegistrationVacancies implements OnInit, AfterViewInit {
       .replace(/\p{Diacritic}/gu, '')
       .replace(/[\s-]+/g, '_')
       .toUpperCase();
+  }
+
+  /**
+   * Traduce el formValue PLANO del pre-registro al payload ANIDADO que espera
+   * `by-document-upsert` (mismo contrato que usa el formulario de contratación).
+   *
+   * El endpoint viejo era un CRUD sobre la entidad `Candidato`, así que de todo esto solo
+   * sobrevivían los campos propios del candidato: el barrio, el celular, el WhatsApp, el
+   * correo, los hijos, la experiencia, la escolaridad y la oficina se perdían en silencio.
+   * Acá cada bloque va a su sitio y queda guardado.
+   *
+   * Se omiten `password` y `username` a propósito: el registro de la cuenta ya se hizo
+   * antes contra el servicio de autenticación, y el upsert los ignora — no hay razón para
+   * que una credencial viaje a un endpoint que no la usa.
+   */
+  private aPayloadUpsert(v: any): any {
+    const txt = (x: any) => (x === null || x === undefined ? '' : String(x).trim());
+    const may = (x: any) => txt(x).toUpperCase();
+    // Solo se emiten las claves con valor: un bloque lleno de '' pisaría con vacíos lo que
+    // el candidato ya hubiera guardado en una visita anterior (el upsert es idempotente
+    // por documento, no un reemplazo total).
+    const soloLlenas = (o: any) => {
+      const out: any = {};
+      for (const [k, val] of Object.entries(o)) {
+        if (val === null || val === undefined) continue;
+        if (typeof val === 'string' && !val.trim()) continue;
+        out[k] = val;
+      }
+      return out;
+    };
+
+    const convive = Array.isArray(v.personas_con_quien_convive)
+      ? v.personas_con_quien_convive.filter(Boolean).join(', ')
+      : txt(v.personas_con_quien_convive);
+
+    const payload: any = {
+      // RF-025: el pre-registro es el paso 0 del formulario de contratación. Marcarlo deja
+      // que la persona retome donde quedó cuando entre al formulario completo.
+      formulario_paso: 0,
+
+      oficina: may(v.oficina),
+      tipo_doc: may(v.tipo_doc),
+      numero_documento: txt(v.numero_documento),
+
+      primer_nombre: may(v.primer_nombre),
+      segundo_nombre: may(v.segundo_nombre),
+      primer_apellido: may(v.primer_apellido),
+      segundo_apellido: may(v.segundo_apellido),
+      fecha_nacimiento: txt(v.fecha_nacimiento),
+      sexo: txt(v.sexo),
+      estado_civil: txt(v.estado_civil),
+
+      contacto: soloLlenas({
+        email: txt(v.correo_electronico).toUpperCase(),
+        celular: txt(v.celular),
+        whatsapp: txt(v.whatsapp),
+      }),
+
+      residencia: soloLlenas({
+        barrio: may(v.barrio),
+        hace_cuanto_vive: may(v.hace_cuanto_vive),
+      }),
+
+      info_cc: soloLlenas({
+        fecha_expedicion: txt(v.fecha_expedicion),
+        mpio_expedicion: may(v.mpio_expedicion),
+        mpio_nacimiento: may(v.mpio_nacimiento),
+      }),
+
+      vivienda: soloLlenas({
+        personas_con_quien_convive: may(convive),
+        responsable_hijos: may(v.vivienda?.responsable_hijos),
+      }),
+
+      entrevistas: [
+        soloLlenas({
+          oficina: may(v.oficina),
+          como_se_proyecta: may(v.como_se_proyecta),
+        }),
+      ],
+    };
+
+    if (txt(v.nivel)) payload.formaciones = [{ nivel: txt(v.nivel) }];
+
+    const expResumen = soloLlenas({
+      tiene_experiencia: v.tiene_experiencia === true ? 'SI' : v.tiene_experiencia === false ? 'NO' : '',
+      area_experiencia: may(v.area_experiencia),
+    });
+    if (Object.keys(expResumen).length) payload.experiencia_resumen = expResumen;
+
+    if (Array.isArray(v.experiencias) && v.experiencias.length) payload.experiencias = v.experiencias;
+    if (Array.isArray(v.hijos) && v.hijos.length) payload.hijos = v.hijos;
+
+    return payload;
   }
 }

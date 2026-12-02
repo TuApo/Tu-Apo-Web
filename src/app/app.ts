@@ -3,11 +3,12 @@ import { RouterOutlet } from '@angular/router';
 import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { NetworkService } from './core/services/network.service';
 import { SwUpdate } from '@angular/service-worker';
+import { GuirnaldaNavidad } from './shared/guirnalda-navidad/guirnalda-navidad';
 
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-root',
-  imports: [RouterOutlet, CommonModule],
+  imports: [RouterOutlet, CommonModule, GuirnaldaNavidad],
   templateUrl: './app.html',
   styleUrl: './app.css'
 } )

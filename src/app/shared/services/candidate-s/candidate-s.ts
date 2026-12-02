@@ -29,11 +29,6 @@ export class CandidateS {
     );
   }
 
-  buscarCandidatoPorCedula(cedula: string): Observable<any> {
-    const url = `${this.apiUrl}/contratacion/buscarCandidato/${cedula}`;
-    return this.http.get(url);
-  }
-
   /**
    * Precarga (Modelo A) del candidato para el formulario público. Requiere el
    * segundo factor `fechaExpedicion` (YYYY-MM-DD) como prueba de titularidad.
@@ -53,7 +48,8 @@ export class CandidateS {
   public validarCorreoCedula(correo: string, cedula: string): Observable<any> {
     const params = { cedula, correo };  // Asegurarse de que están en el orden correcto
 
-    return this.http.get(`${this.apiUrl}/contratacion/validar-correo-cedula/`, { params }).pipe(
+    // En el backend Java este endpoint vive bajo /gestion_contratacion.
+    return this.http.get(`${this.apiUrl}/gestion_contratacion/validar-correo-cedula/`, { params }).pipe(
       map((response: any) => response),
       catchError(this.handleError)
     );
@@ -68,8 +64,12 @@ export class CandidateS {
   }
 
   formulario_vacantes(datos: any): Observable<any> {
-    const url = `${this.apiUrl}/contratacion/subirParte2`;
-    return this.http.post(url, datos);
+    // En el backend Java vive bajo /gestion_contratacion.
+    const url = `${this.apiUrl}/gestion_contratacion/subirParte2`;
+    // El endpoint Java lee `cedula`; varios llamadores mandan numeroCedula.
+    const body: any = { ...datos };
+    if (body.cedula == null) body.cedula = body.numeroCedula ?? body.numero_documento ?? null;
+    return this.http.post(url, body);
   }
 
   // Crear o actualizar candidato
@@ -114,14 +114,38 @@ export class CandidateS {
     return value;
   }
 
-  // Crear o actualizar candidato
-  crearActualizarCandidato(data: any): Observable<any> {
+  /**
+   * Crear o actualizar candidato desde el pre-registro público.
+   *
+   * Apunta a `by-document-upsert`, NO al viejo `POST /gestion_contratacion/candidatos`.
+   * Ese era un CRUD crudo (`candidatos.save(@RequestBody Candidato)`) y por eso no está
+   * —ni puede estar— en la lista anónima del gateway: recibe la entidad entera, así que
+   * cualquiera podría mandar un `id` y sobrescribir la ficha de otra persona, o escribir
+   * `origen_dato` y los campos de migración. Además Jackson solo deserializaba lo que
+   * calza en la entidad `Candidato`, de modo que el barrio, el celular, los hijos, la
+   * experiencia y la oficina que el candidato tecleaba se descartaban en silencio.
+   *
+   * `by-document-upsert` es el endpoint hecho para esto: público, transaccional,
+   * idempotente por documento y con todas las secciones del formulario. Espera el payload
+   * ANIDADO (contacto / residencia / info_cc / vivienda / formaciones / entrevistas /
+   * experiencia_resumen), que arma `aPayloadUpsert` en el pre-registro.
+   *
+   * `tokenAcceso` (el del código de «¿Ya se registró antes?») va FUERA de `toUpperDeep`: es un
+   * UUID y en mayúsculas dejaría de ser el mismo. ms-hr lo exige para cambiar un correo ya
+   * confirmado (409 `CORREO_CONFIRMADO` sin él) y lo quita del cuerpo antes del controlador.
+   */
+  crearActualizarCandidato(data: any, tokenAcceso?: string | null): Observable<any> {
     const payload = this.toUpperDeep(data);
-    return this.http.post<any>(`${this.apiUrl}/gestion_contratacion/candidatos/`, payload);
+    if (tokenAcceso) payload.token_acceso = tokenAcceso;
+    return this.http.post<any>(
+      `${this.apiUrl}/gestion_contratacion/candidatos/by-document-upsert/`,
+      payload
+    );
   }
 
   subirFirmaBase64(pk: number | string, firmaBase64: string): Observable<UploadFotoResponse> {
-    const url = `${this.apiUrl}/contratacion/candidatos/${pk}/firma-solicitante/`;
+    // En el backend Java vive bajo /gestion_contratacion.
+    const url = `${this.apiUrl}/gestion_contratacion/candidatos/${pk}/firma-solicitante/`;
     const body = { firma_base64: firmaBase64 };
     // Sin headers explícitos: HttpClient envía JSON por defecto
     return this.http.post<UploadFotoResponse>(url, body);
